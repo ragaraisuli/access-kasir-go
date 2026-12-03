@@ -268,6 +268,8 @@ export const transactions = pgTable(
     pointsRedeemed: integer("points_redeemed").default(0).notNull(),
     pointsDiscount: integer("points_discount").default(0).notNull(),
     totalAmount: integer("total_amount").notNull(),
+    cashReceived: integer("cash_received").default(0).notNull(),
+    cashChange: integer("cash_change").default(0).notNull(),
     status: transactionStatusEnum("status").default("paid").notNull(),
     idempotencyKey: text("idempotency_key").notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -293,7 +295,7 @@ export const transactions = pgTable(
     }).onDelete("restrict"),
     check(
       "transactions_amounts_non_negative",
-      sql`${table.subtotal} >= 0 AND ${table.promoDiscount} >= 0 AND ${table.pointsDiscount} >= 0 AND ${table.totalAmount} >= 0 AND ${table.pointsRedeemed} >= 0`
+      sql`${table.subtotal} >= 0 AND ${table.promoDiscount} >= 0 AND ${table.pointsDiscount} >= 0 AND ${table.totalAmount} >= 0 AND ${table.pointsRedeemed} >= 0 AND ${table.cashReceived} >= 0 AND ${table.cashChange} >= 0 AND ${table.cashChange} <= ${table.cashReceived}`
     ),
     check(
       "transactions_payment_status_consistent",
