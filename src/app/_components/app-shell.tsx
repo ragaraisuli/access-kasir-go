@@ -19,7 +19,7 @@ type NavigationItem = {
 
 const commonItems: NavigationItem[] = [
   { label: "Kasir", href: "/pos" },
-  { label: "Kelola Produk" },
+  { label: "Kelola Produk", href: "/products" },
   { label: "Laporan & Riwayat" },
   { label: "Utang Piutang" },
   { label: "Membership" },
