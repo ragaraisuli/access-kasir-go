@@ -57,6 +57,29 @@ export function AppShell({ children, role, storeName }: AppShellProps) {
       return;
     }
 
+    const mobileViewport = window.matchMedia("(max-width: 639px)");
+    const previousOverflow = document.body.style.overflow;
+
+    function updateBodyScroll() {
+      document.body.style.overflow = mobileViewport.matches
+        ? "hidden"
+        : previousOverflow;
+    }
+
+    updateBodyScroll();
+    mobileViewport.addEventListener("change", updateBodyScroll);
+
+    return () => {
+      mobileViewport.removeEventListener("change", updateBodyScroll);
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [menuOpen]);
+
+  useEffect(() => {
+    if (!menuOpen) {
+      return;
+    }
+
     function closeOnEscape(event: KeyboardEvent) {
       if (event.key === "Escape") {
         setMenuOpen(false);
@@ -142,7 +165,11 @@ export function AppShell({ children, role, storeName }: AppShellProps) {
             : "Offline"}
       </div>
 
-      <header className="sticky top-0 z-30 border-b border-[#5C0012]/10 bg-[#F5F2ED]/80 shadow-sm backdrop-blur-xl">
+      <header
+        className={`sticky top-0 ${
+          menuOpen ? "z-50" : "z-30"
+        } border-b border-[#5C0012]/10 bg-[#F5F2ED]/80 shadow-sm backdrop-blur-xl`}
+      >
         <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-3 px-4 py-3 sm:px-8">
           <Link
             href={role === "owner" ? "/dashboard" : "/pos"}
@@ -193,7 +220,7 @@ export function AppShell({ children, role, storeName }: AppShellProps) {
                 <nav
                   id="app-navigation"
                   aria-label="Navigasi utama"
-                  className="absolute right-0 top-[calc(100%+0.75rem)] max-h-[calc(100dvh-7rem)] w-[min(21rem,calc(100vw-2rem))] overflow-y-auto rounded-2xl border border-white/70 bg-[#F5F2ED]/85 p-3 shadow-xl backdrop-blur-2xl"
+                  className="absolute right-0 top-[calc(100%+0.75rem)] z-50 max-h-[calc(100dvh-7rem)] w-[min(21rem,calc(100vw-2rem))] overflow-y-auto rounded-2xl border border-[#5C0012]/10 bg-[#F5F2ED] p-3 shadow-xl"
                 >
                   <div className="mb-3 flex items-center justify-between px-3 py-2">
                     <span className="text-sm font-bold">{storeName}</span>
@@ -232,6 +259,15 @@ export function AppShell({ children, role, storeName }: AppShellProps) {
           </div>
         </div>
       </header>
+
+      {menuOpen ? (
+        <button
+          type="button"
+          aria-label="Tutup menu navigasi"
+          onClick={() => setMenuOpen(false)}
+          className="fixed inset-0 z-40 bg-black/40 sm:hidden"
+        />
+      ) : null}
 
       <main
         id="main-content"
