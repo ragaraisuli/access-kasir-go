@@ -16,7 +16,6 @@ import type {
 type SalesReportsProps = {
   initialData: SalesReportData;
   initialFilters: ReportFilters;
-  role: "owner" | "staff";
 };
 
 type Feedback = {
@@ -30,13 +29,6 @@ const paymentLabels: Record<ReportPaymentMethod, string> = {
   transfer: "Transfer / Debit",
   debt: "Utang",
 };
-
-const paymentOrder: ReportPaymentMethod[] = [
-  "cash",
-  "qris",
-  "transfer",
-  "debt",
-];
 
 const fieldClassName =
   "mt-2 min-h-12 w-full rounded-xl border border-[#5C0012]/20 bg-white px-4 py-3 text-base text-[#5C0012] outline-none focus:border-[#5C0012] focus:ring-2 focus:ring-[#5C0012]/15";
@@ -100,10 +92,12 @@ function ReceiptDialog({
   receipt,
   loading,
   onClose,
+  onPrint,
 }: {
   receipt: TransactionReceipt | null;
   loading: boolean;
   onClose: () => void;
+  onPrint: () => void;
 }) {
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4">
@@ -116,13 +110,13 @@ function ReceiptDialog({
       <section
         aria-labelledby="transaction-receipt-heading"
         aria-modal="true"
-        className="relative z-10 max-h-[92dvh] w-full overflow-y-auto rounded-t-3xl bg-[#F5F2ED] p-5 shadow-2xl sm:max-w-lg sm:rounded-3xl sm:p-7"
+        className="receipt-print relative z-10 max-h-[92dvh] w-full overflow-y-auto rounded-t-3xl bg-[#F5F2ED] p-5 shadow-2xl sm:max-w-lg sm:rounded-3xl sm:p-7"
         role="dialog"
       >
         <div className="flex items-start justify-between gap-4">
           <div>
             <p className="text-sm font-semibold uppercase tracking-wide text-[#5C0012]/60">
-              Laporan & Riwayat
+              Riwayat Transaksi
             </p>
             <h2
               id="transaction-receipt-heading"
@@ -134,7 +128,7 @@ function ReceiptDialog({
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-[#5C0012]/15 bg-white text-xl"
+            className="receipt-print-actions inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-[#5C0012]/15 bg-white text-xl"
             aria-label="Tutup detail struk"
           >
             ×
@@ -162,6 +156,18 @@ function ReceiptDialog({
                 <span className="text-[#5C0012]/65">Kasir</span>
                 <span>{receipt.cashierName}</span>
               </div>
+              {receipt.memberName ? (
+                <div className="flex justify-between gap-3">
+                  <span className="text-[#5C0012]/65">Member</span>
+                  <span>{receipt.memberName}</span>
+                </div>
+              ) : null}
+              {receipt.promoName ? (
+                <div className="flex justify-between gap-3">
+                  <span className="text-[#5C0012]/65">Promo</span>
+                  <span>{receipt.promoName}</span>
+                </div>
+              ) : null}
               <div className="flex justify-between gap-3">
                 <span className="text-[#5C0012]/65">Pembayaran</span>
                 <span>
@@ -203,8 +209,14 @@ function ReceiptDialog({
               ) : null}
               {receipt.pointsDiscount > 0 ? (
                 <div className="flex justify-between gap-3 text-[#5C0012]/70">
-                  <span>Potongan poin</span>
+                  <span>Poin ditukar ({receipt.pointsRedeemed})</span>
                   <span>-Rp{formatRupiah(receipt.pointsDiscount)}</span>
+                </div>
+              ) : null}
+              {receipt.pointsEarned > 0 ? (
+                <div className="flex justify-between gap-3 text-[#5C0012]/70">
+                  <span>Poin didapat</span>
+                  <span>{receipt.pointsEarned} poin</span>
                 </div>
               ) : null}
               <div className="flex justify-between gap-3 border-t border-[#5C0012]/10 pt-3 text-base font-bold">
@@ -226,6 +238,23 @@ function ReceiptDialog({
             </div>
           </>
         ) : null}
+        <div className="receipt-print-actions mt-6 flex flex-col gap-2 sm:flex-row">
+          <button
+            type="button"
+            onClick={onPrint}
+            disabled={loading || !receipt}
+            className="inline-flex min-h-12 flex-1 items-center justify-center rounded-xl bg-[#5C0012] px-4 py-3 text-sm font-semibold text-white hover:bg-[#720018] disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            Cetak struk
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex min-h-12 flex-1 items-center justify-center rounded-xl border border-[#5C0012]/20 bg-white px-4 py-3 text-sm font-semibold text-[#5C0012] hover:bg-[#5C0012]/5"
+          >
+            Tutup / lewati cetak
+          </button>
+        </div>
       </section>
     </div>
   );
@@ -234,7 +263,6 @@ function ReceiptDialog({
 export function SalesReports({
   initialData,
   initialFilters,
-  role,
 }: SalesReportsProps) {
   const [report, setReport] = useState(initialData);
   const [filters, setFilters] = useState(initialFilters);
@@ -438,7 +466,7 @@ export function SalesReports({
             </select>
           </label>
           <label className="block text-sm font-semibold">
-            Cari transaksi atau kasir
+            Cari struk atau pelanggan
             <input
               className={fieldClassName}
               type="search"
@@ -450,7 +478,7 @@ export function SalesReports({
                 })
               }
               maxLength={80}
-              placeholder="Kode struk atau nama kasir"
+              placeholder="Kode struk, nama, atau nomor HP pelanggan"
             />
           </label>
           <button
@@ -462,61 +490,6 @@ export function SalesReports({
           </button>
         </form>
       </section>
-
-      {report.summary ? (
-        <section aria-labelledby="sales-summary-heading">
-          <div className="mb-3">
-            <h2 id="sales-summary-heading" className="text-xl font-bold">
-              Ringkasan penjualan
-            </h2>
-            <p className="mt-1 text-xs text-[#5C0012]/65">
-              Total penjualan mencakup transaksi utang yang belum lunas.
-            </p>
-          </div>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            <article className="rounded-2xl border border-[#5C0012]/10 bg-white p-4 shadow-sm">
-              <p className="text-xs font-semibold text-[#5C0012]/65">
-                Total penjualan
-              </p>
-              <p className="mt-2 break-words text-lg font-bold">
-                Rp{formatRupiah(report.summary.totalRevenue)}
-              </p>
-            </article>
-            <article className="rounded-2xl border border-[#5C0012]/10 bg-white p-4 shadow-sm">
-              <p className="text-xs font-semibold text-[#5C0012]/65">
-                Jumlah transaksi
-              </p>
-              <p className="mt-2 text-lg font-bold">
-                {formatRupiah(report.summary.transactionCount)}
-              </p>
-            </article>
-            {paymentOrder.map((method) => {
-              const totals = report.summary?.paymentMethods[method];
-              return (
-                <article
-                  key={method}
-                  className="rounded-2xl border border-[#5C0012]/10 bg-white p-4 shadow-sm"
-                >
-                  <p className="text-xs font-semibold text-[#5C0012]/65">
-                    {paymentLabels[method]}
-                  </p>
-                  <p className="mt-2 break-words text-base font-bold">
-                    Rp{formatRupiah(totals?.totalAmount ?? 0)}
-                  </p>
-                  <p className="mt-1 text-xs text-[#5C0012]/60">
-                    {formatRupiah(totals?.transactionCount ?? 0)} transaksi
-                  </p>
-                </article>
-              );
-            })}
-          </div>
-        </section>
-      ) : role === "staff" ? (
-        <p className="rounded-2xl border border-[#5C0012]/10 bg-white px-4 py-3 text-sm text-[#5C0012]/70">
-          Ringkasan nominal penjualan hanya tersedia untuk Owner. Riwayat
-          transaksi toko tetap dapat dilihat.
-        </p>
-      ) : null}
 
       <section aria-labelledby="transaction-history-heading">
         <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
@@ -567,6 +540,11 @@ export function SalesReports({
                     <p className="mt-1 text-sm text-[#5C0012]/70">
                       Kasir: {transaction.cashierName}
                     </p>
+                    {transaction.customerName ? (
+                      <p className="mt-1 text-sm text-[#5C0012]/70">
+                        Pelanggan: {transaction.customerName}
+                      </p>
+                    ) : null}
                   </div>
                   <div className="flex items-center justify-between gap-3 sm:flex-col sm:items-end">
                     <strong className="text-base">
@@ -612,6 +590,7 @@ export function SalesReports({
           receipt={receipt}
           loading={receiptLoading}
           onClose={closeReceipt}
+          onPrint={() => window.print()}
         />
       ) : null}
     </div>

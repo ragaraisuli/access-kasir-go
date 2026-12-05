@@ -446,6 +446,10 @@ export const pointLedgers = pgTable(
   },
   (table) => [
     index("point_ledgers_tenant_member_idx").on(table.tenantId, table.memberId),
+    index("point_ledgers_tenant_transaction_idx").on(
+      table.tenantId,
+      table.transactionId
+    ),
     foreignKey({
       columns: [table.tenantId, table.memberId],
       foreignColumns: [members.tenantId, members.id],

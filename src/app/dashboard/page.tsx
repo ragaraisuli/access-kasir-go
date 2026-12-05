@@ -1,6 +1,8 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { AppShell } from "@/app/_components/app-shell";
+import { SalesDashboard } from "@/app/_components/sales-dashboard";
+import { queryDashboardSalesSummary } from "@/lib/report-data";
 import { getStoreSessionContext } from "@/lib/session";
 
 export default function DashboardPage() {
@@ -27,19 +29,14 @@ async function DashboardContent() {
   if (storeSession.role !== "owner") {
     redirect("/pos");
   }
+  const initialSummary = await queryDashboardSalesSummary(
+    storeSession.tenantId,
+    "today"
+  );
 
   return (
     <AppShell role={storeSession.role} storeName={storeSession.name}>
-      <section className="rounded-3xl border border-[#5C0012]/10 bg-white p-6 shadow-sm sm:p-8">
-        <p className="text-sm font-semibold uppercase tracking-wide text-[#5C0012]/65">
-          Khusus Owner
-        </p>
-        <h1 className="mt-1 text-2xl font-bold sm:text-3xl">Dashboard</h1>
-        <p className="mt-4 text-sm leading-6 text-[#5C0012]/75">
-          Selamat datang. Ringkasan penjualan dan operasional toko akan tersedia
-          di sini.
-        </p>
-      </section>
+      <SalesDashboard initialSummary={initialSummary} />
     </AppShell>
   );
 }

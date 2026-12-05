@@ -8,11 +8,14 @@ export type ReportFilters = {
   page: number;
 };
 
+export type DashboardPeriod = "today" | "last7Days" | "thisMonth";
+
 export type SalesReportRow = {
   id: number;
   shortCode: string;
   createdAt: string;
   cashierName: string;
+  customerName: string | null;
   paymentMethod: ReportPaymentMethod;
   status: "paid" | "unpaid";
   totalAmount: number;
@@ -23,7 +26,8 @@ export type PaymentMethodSummary = {
   totalAmount: number;
 };
 
-export type SalesReportSummary = {
+export type DashboardSalesSummary = {
+  period: DashboardPeriod;
   transactionCount: number;
   totalRevenue: number;
   paymentMethods: Record<ReportPaymentMethod, PaymentMethodSummary>;
@@ -33,7 +37,6 @@ export type SalesReportData = {
   rows: SalesReportRow[];
   hasMore: boolean;
   page: number;
-  summary: SalesReportSummary | null;
 };
 
 export type TransactionReceipt = {
@@ -45,6 +48,10 @@ export type TransactionReceipt = {
   status: "paid" | "unpaid";
   subtotal: number;
   promoDiscount: number;
+  promoName: string | null;
+  memberName: string | null;
+  pointsRedeemed: number;
+  pointsEarned: number;
   pointsDiscount: number;
   totalAmount: number;
   cashReceived: number;

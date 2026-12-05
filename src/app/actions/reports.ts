@@ -50,7 +50,6 @@ export async function getSalesReport(
 
   const data = await querySalesReport(
     session.tenantId,
-    session.role,
     parsed.data
   );
   return { success: true, data };

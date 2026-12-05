@@ -29,7 +29,6 @@ async function ReportsContent() {
   const initialFilters = getDefaultReportFilters();
   const initialData = await querySalesReport(
     storeSession.tenantId,
-    storeSession.role,
     initialFilters
   );
 
@@ -38,7 +37,6 @@ async function ReportsContent() {
       <SalesReports
         initialData={initialData}
         initialFilters={initialFilters}
-        role={storeSession.role}
       />
     </AppShell>
   );
