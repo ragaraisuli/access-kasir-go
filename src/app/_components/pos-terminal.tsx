@@ -187,25 +187,7 @@ function ReceiptDialog({
               {receipt.store.phone}
             </p>
           ) : null}
-          <p className="mt-3 border-y border-dashed border-[#5C0012]/25 py-2 text-xs font-bold uppercase tracking-wide">
-            {copyToPrint === "customer"
-              ? "Rangkap Pelanggan"
-              : "Rangkap Rekapan Toko"}
-          </p>
         </header>
-
-        <div className="text-center">
-          <div className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-emerald-100 text-xl text-emerald-800">
-            ✓
-          </div>
-          <h2 id="receipt-heading" className="mt-3 text-xl font-bold">
-            Transaksi berhasil
-          </h2>
-          <p className="mt-1 text-sm text-[#5C0012]/65">
-            Struk transaksi Anda
-          </p>
-        </div>
-
         <div className="mt-5 border-y border-dashed border-[#5C0012]/25 py-4 text-sm">
           <div className="flex justify-between gap-3">
             <span className="text-[#5C0012]/65">Kode</span>
