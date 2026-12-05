@@ -53,6 +53,13 @@ export type CheckoutInput = {
 
 export type CheckoutReceipt = {
   shortCode: string;
+  store: {
+    name: string;
+    address: string | null;
+    phone: string | null;
+    logoUrl: string | null;
+    publicFeedbackToken: string | null;
+  };
   cashierName: string;
   createdAt: string;
   paymentMethod: CheckoutInput["paymentMethod"];

@@ -1,8 +1,9 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { FormEvent } from "react";
+import { QRCodeSVG } from "qrcode.react";
 import {
   checkoutSale,
   previewCheckoutSale,
@@ -62,6 +63,23 @@ function parseCurrency(value: string) {
   return Number.isSafeInteger(number) ? number : 0;
 }
 
+function subscribeToOrigin(onStoreChange: () => void) {
+  window.addEventListener("popstate", onStoreChange);
+  return () => window.removeEventListener("popstate", onStoreChange);
+}
+
+function getBrowserOrigin() {
+  return window.location.origin;
+}
+
+function getServerOrigin() {
+  return "";
+}
+
+function createFeedbackUrl(origin: string, token: string) {
+  return new URL(`/feedback/${encodeURIComponent(token)}`, origin).toString();
+}
+
 function CurrencyInput({
   disabled = false,
   label,
@@ -99,6 +117,42 @@ function ReceiptDialog({
   onClose: () => void;
 }) {
   const createdAt = new Date(receipt.createdAt);
+  const [copyToPrint, setCopyToPrint] = useState<"customer" | "store">(
+    "customer"
+  );
+  const [printStage, setPrintStage] = useState<
+    "ready" | "customer-printed" | "store-printed"
+  >("ready");
+  const [printing, setPrinting] = useState(false);
+  const [printError, setPrintError] = useState(false);
+  const origin = useSyncExternalStore(
+    subscribeToOrigin,
+    getBrowserOrigin,
+    getServerOrigin
+  );
+  const feedbackUrl =
+    origin && receipt.store.publicFeedbackToken
+      ? createFeedbackUrl(origin, receipt.store.publicFeedbackToken)
+      : null;
+
+  function printCopy(copy: "customer" | "store") {
+    setCopyToPrint(copy);
+    setPrinting(true);
+    setPrintError(false);
+
+    window.requestAnimationFrame(() => {
+      try {
+        window.print();
+        setPrintStage(
+          copy === "customer" ? "customer-printed" : "store-printed"
+        );
+      } catch {
+        setPrintError(true);
+      } finally {
+        setPrinting(false);
+      }
+    });
+  }
 
   return (
     <div
@@ -108,9 +162,38 @@ function ReceiptDialog({
       <section
         aria-labelledby="receipt-heading"
         aria-modal="true"
-        className="max-h-[92dvh] w-full overflow-y-auto rounded-t-3xl bg-[#F5F2ED] p-5 shadow-2xl sm:max-w-md sm:rounded-3xl sm:p-7"
+        className="receipt-print max-h-[92dvh] w-full overflow-y-auto rounded-t-3xl bg-[#F5F2ED] p-5 shadow-2xl sm:max-w-md sm:rounded-3xl sm:p-7"
         role="dialog"
       >
+        <header className="text-center">
+          {receipt.store.logoUrl ? (
+            <Image
+              src={receipt.store.logoUrl}
+              alt={`Logo ${receipt.store.name}`}
+              width={88}
+              height={88}
+              loading="eager"
+              className="mx-auto mb-2 h-16 w-16 object-contain"
+            />
+          ) : null}
+          <h2 className="text-lg font-bold">{receipt.store.name}</h2>
+          {receipt.store.address ? (
+            <p className="mt-1 whitespace-pre-line text-xs text-[#5C0012]/70">
+              {receipt.store.address}
+            </p>
+          ) : null}
+          {receipt.store.phone ? (
+            <p className="mt-1 text-xs text-[#5C0012]/70">
+              {receipt.store.phone}
+            </p>
+          ) : null}
+          <p className="mt-3 border-y border-dashed border-[#5C0012]/25 py-2 text-xs font-bold uppercase tracking-wide">
+            {copyToPrint === "customer"
+              ? "Rangkap Pelanggan"
+              : "Rangkap Rekapan Toko"}
+          </p>
+        </header>
+
         <div className="text-center">
           <div className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-emerald-100 text-xl text-emerald-800">
             ✓
@@ -212,13 +295,76 @@ function ReceiptDialog({
           ) : null}
         </div>
 
-        <button
-          type="button"
-          onClick={onClose}
-          className={`${buttonClassName} mt-6 w-full`}
-        >
-          Selesai
-        </button>
+        <div className="mt-5 border-t border-dashed border-[#5C0012]/25 pt-4 text-center">
+          {feedbackUrl ? (
+            <>
+              <p className="text-sm font-semibold">Kritik & saran</p>
+              <p className="mt-1 text-xs text-[#5C0012]/65">
+                Pindai QR untuk berbagi masukan tentang toko kami.
+              </p>
+              <div className="mx-auto mt-3 w-fit bg-white p-2">
+                <QRCodeSVG
+                  value={feedbackUrl}
+                  size={160}
+                  level="M"
+                  includeMargin
+                  title="QR kritik dan saran toko"
+                />
+              </div>
+            </>
+          ) : (
+            <p className="text-xs text-[#5C0012]/65">
+              QR kritik dan saran belum tersedia.
+            </p>
+          )}
+          <p className="mt-3 text-xs font-semibold">Terima kasih atas kunjungan Anda.</p>
+        </div>
+
+        {printStage !== "ready" ? (
+          <p
+            role="status"
+            aria-live="polite"
+            className="receipt-print-actions mt-4 text-center text-sm font-medium"
+          >
+            {printStage === "customer-printed"
+              ? "Rangkap Pelanggan telah dicetak. Lanjut untuk mencetak salinan toko."
+              : "Rangkap Rekapan Toko telah dicetak."}
+          </p>
+        ) : null}
+        {printError ? (
+          <p role="alert" className="receipt-print-actions mt-3 text-center text-sm text-red-800">
+            Dialog cetak tidak dapat dibuka. Silakan coba lagi.
+          </p>
+        ) : null}
+
+        <div className="receipt-print-actions mt-6 flex flex-col gap-2 sm:flex-row">
+          {printStage === "ready" ? (
+            <button
+              type="button"
+              onClick={() => printCopy("customer")}
+              disabled={printing}
+              className={`${buttonClassName} flex-1`}
+            >
+              Cetak struk
+            </button>
+          ) : printStage === "customer-printed" ? (
+            <button
+              type="button"
+              onClick={() => printCopy("store")}
+              disabled={printing}
+              className={`${buttonClassName} flex-1`}
+            >
+              Lanjut
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex min-h-12 flex-1 items-center justify-center rounded-xl border border-[#5C0012]/20 bg-white px-4 py-3 text-sm font-semibold text-[#5C0012] transition-colors hover:bg-[#5C0012]/5"
+          >
+            Tutup
+          </button>
+        </div>
       </section>
     </div>
   );

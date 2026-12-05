@@ -80,6 +80,10 @@ function makeShortCode() {
   return `POS${datePart}${randomBytes(5).toString("hex").toUpperCase()}`;
 }
 
+function formatReceiptCode(shortCode: string) {
+  return `#${shortCode.replace(/[^A-Z0-9]/gi, "").slice(-6).toUpperCase()}`;
+}
+
 function verifyPromoCode(
   promo: { code: string | null } | undefined,
   promoCode: string
@@ -434,6 +438,33 @@ export async function checkoutSale(input: unknown): Promise<CheckoutResult> {
         sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`
       );
 
+      const [tenant] = await tx
+        .select({
+          name: tenants.name,
+          address: tenants.address,
+          phone: tenants.phone,
+          logoUrl: tenants.logoUrl,
+          publicFeedbackToken: tenants.publicFeedbackToken,
+          pointsPerAmount: tenants.pointsPerAmount,
+          pointsEarned: tenants.pointsEarned,
+          pointValueRupiah: tenants.pointValueRupiah,
+        })
+        .from(tenants)
+        .where(eq(tenants.id, session.tenantId))
+        .limit(1);
+
+      if (!tenant) {
+        throw new CheckoutFailure("Toko aktif tidak ditemukan.");
+      }
+
+      const store = {
+        name: tenant.name,
+        address: tenant.address,
+        phone: tenant.phone,
+        logoUrl: tenant.logoUrl,
+        publicFeedbackToken: tenant.publicFeedbackToken,
+      };
+
       const [existing] = await tx
         .select({
           id: transactions.id,
@@ -495,7 +526,8 @@ export async function checkoutSale(input: unknown): Promise<CheckoutResult> {
           );
 
         return {
-          shortCode: existing.shortCode,
+          shortCode: formatReceiptCode(existing.shortCode),
+          store,
           cashierName: existing.cashierName,
           createdAt: existing.createdAt.toISOString(),
           paymentMethod: existing.paymentMethod,
@@ -602,19 +634,9 @@ export async function checkoutSale(input: unknown): Promise<CheckoutResult> {
               )
               .limit(1)
               .for("update");
-      const tenantRows = await tx
-        .select({
-          pointsPerAmount: tenants.pointsPerAmount,
-          pointsEarned: tenants.pointsEarned,
-          pointValueRupiah: tenants.pointValueRupiah,
-        })
-        .from(tenants)
-        .where(eq(tenants.id, session.tenantId))
-        .limit(1);
-
       const promo = promoRows[0];
       const member = memberRows[0];
-      const settings = tenantRows[0];
+      const settings = tenant;
       verifyPromoCode(promo, data.promoCode);
       if (data.promoId !== null && !promo) {
         throw new CheckoutFailure("Promo tidak aktif atau tidak ditemukan.");
@@ -779,7 +801,8 @@ export async function checkoutSale(input: unknown): Promise<CheckoutResult> {
       }
 
       const receipt: CheckoutReceipt = {
-        shortCode,
+        shortCode: formatReceiptCode(shortCode),
+        store,
         cashierName: session.name,
         createdAt: transaction.createdAt.toISOString(),
         paymentMethod: data.paymentMethod,
