@@ -28,6 +28,7 @@ const commonItems: NavigationItem[] = [
 const ownerItems: NavigationItem[] = [
   { label: "Diskon & Promo" },
   { label: "Dashboard", href: "/dashboard" },
+  { label: "Kelola Staff", href: "/staff" },
   { label: "VOC" },
   { label: "Profil Toko" },
 ];
