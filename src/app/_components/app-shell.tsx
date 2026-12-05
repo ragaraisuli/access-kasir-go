@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { SignOutButton } from "@/app/_components/sign-out-button";
+import { ThemeControl } from "@/app/_components/theme-control";
 
 type AppShellProps = {
   children: ReactNode;
@@ -185,6 +186,7 @@ export function AppShell({ children, role, storeName }: AppShellProps) {
           </Link>
 
           <div className="flex shrink-0 items-center gap-2">
+            <ThemeControl />
             <span className="hidden rounded-full border border-[#5C0012]/15 bg-white/70 px-3 py-1.5 text-xs font-semibold sm:inline-flex">
               {roleLabel}
             </span>
