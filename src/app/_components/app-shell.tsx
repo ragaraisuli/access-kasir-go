@@ -168,7 +168,7 @@ export function AppShell({ children, role, storeName }: AppShellProps) {
       <header
         className={`sticky top-0 ${
           menuOpen ? "z-50" : "z-30"
-        } border-b border-[#5C0012]/10 bg-[#F5F2ED]/80 shadow-sm backdrop-blur-xl`}
+        } border-b border-[#5C0012]/10 bg-[#F5F2ED] shadow-sm backdrop-blur-xl`}
       >
         <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-3 px-4 py-3 sm:px-8">
           <Link
