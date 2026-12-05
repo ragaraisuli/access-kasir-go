@@ -26,11 +26,15 @@ Product photos are stored in Vercel Blob. Create a Blob store and set its
 `BLOB_READ_WRITE_TOKEN` in `.env.local` for local development and in the
 deployment environment. Image uploads are unavailable until this token is set.
 
-## POS database schema
+## POS, receivables, membership, and promotions database schema
 
 POS checkout stores the cash received and change alongside each transaction.
-After applying schema changes, sync the database with `npx drizzle-kit push`
-using the intended `DATABASE_URL`.
+Debt payment records store their payment method and an idempotency key so
+settlements remain auditable and retries cannot apply a payment twice.
+Membership checkout stores promo and point discounts, member/promo references,
+and point-ledger entries atomically with the transaction. After applying schema
+changes, sync the database with `npx drizzle-kit push` using the intended
+`DATABASE_URL`.
 
 ## Learn More
 

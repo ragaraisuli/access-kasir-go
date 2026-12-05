@@ -15,34 +15,52 @@ import { db } from "@/db";
 import {
   categories,
   debts,
+  members,
+  pointLedgers,
   products,
+  promos,
+  tenants,
   transactionItems,
   transactions,
 } from "@/db/schema";
+import { calculateCheckoutPricing, CheckoutPricingError } from "@/lib/checkout-pricing";
 import { requireStoreSession } from "@/lib/session";
 import type {
   CheckoutInput,
+  CheckoutPreview,
+  CheckoutPreviewResult,
   CheckoutReceipt,
   CheckoutResult,
   PosCategory,
+  PosMember,
   PosProduct,
+  PosPromo,
 } from "@/lib/pos-types";
 
 const MAX_INTEGER = 2_147_483_647;
 
-const checkoutSchema = z.object({
-  items: z
-    .array(
-      z.object({
-        productId: z.number().int().positive(),
-        quantity: z.number().int().min(1).max(100_000),
-      })
-    )
-    .min(1)
-    .max(100),
-  idempotencyKey: z.uuid(),
+const checkoutItemsSchema = z
+  .array(
+    z.object({
+      productId: z.number().int().positive(),
+      quantity: z.number().int().min(1).max(100_000),
+    })
+  )
+  .min(1)
+  .max(100);
+
+const pricingInputSchema = z.object({
+  items: checkoutItemsSchema,
   paymentMethod: z.enum(["cash", "qris", "transfer", "debt"]),
-  discountAmount: z.number().int().min(0).max(MAX_INTEGER),
+  promoId: z.number().int().positive().nullable(),
+  promoCode: z.string().trim().max(80),
+  memberId: z.number().int().positive().nullable(),
+  pointsToRedeem: z.number().int().min(0).max(MAX_INTEGER),
+});
+
+const checkoutSchema = pricingInputSchema.extend({
+  idempotencyKey: z.uuid(),
+  quotedTotal: z.number().int().min(0).max(MAX_INTEGER),
   cashReceived: z.number().int().min(0).max(MAX_INTEGER).nullable(),
   debtCustomerName: z.string().trim().max(120),
   debtCustomerPhone: z.string().trim().max(40),
@@ -50,10 +68,6 @@ const checkoutSchema = z.object({
 });
 
 class CheckoutFailure extends Error {}
-
-function isIntegerTotal(value: number) {
-  return Number.isSafeInteger(value) && value >= 0 && value <= MAX_INTEGER;
-}
 
 function makeShortCode() {
   const date = new Date();
@@ -66,13 +80,46 @@ function makeShortCode() {
   return `POS${datePart}${randomBytes(5).toString("hex").toUpperCase()}`;
 }
 
+function verifyPromoCode(
+  promo: { code: string | null } | undefined,
+  promoCode: string
+) {
+  if (!promo) {
+    if (promoCode) {
+      throw new CheckoutFailure("Pilih promo yang sesuai dengan kode tersebut.");
+    }
+    return;
+  }
+
+  const normalizedCode = promoCode.trim().toUpperCase();
+  if (promo.code && promo.code !== normalizedCode) {
+    throw new CheckoutFailure("Kode promo tidak sesuai.");
+  }
+  if (!promo.code && normalizedCode) {
+    throw new CheckoutFailure("Promo ini tidak memerlukan kode.");
+  }
+}
+
+function collectQuantities(items: CheckoutInput["items"]) {
+  const quantities = new Map<number, number>();
+  for (const item of items) {
+    const quantity = (quantities.get(item.productId) ?? 0) + item.quantity;
+    if (!Number.isSafeInteger(quantity) || quantity > MAX_INTEGER) {
+      throw new CheckoutFailure("Jumlah produk terlalu besar.");
+    }
+    quantities.set(item.productId, quantity);
+  }
+  return quantities;
+}
+
 export async function getPosCatalog(): Promise<{
   products: PosProduct[];
   categories: PosCategory[];
+  activePromos: PosPromo[];
 }> {
   const session = await requireStoreSession();
 
-  const [productRows, categoryRows] = await Promise.all([
+  const [productRows, categoryRows, promoRows] = await Promise.all([
     db
       .select({
         id: products.id,
@@ -111,9 +158,227 @@ export async function getPosCatalog(): Promise<{
         )
       )
       .orderBy(asc(categories.name)),
+    db
+      .select({
+        id: promos.id,
+        name: promos.name,
+        discountType: promos.discountType,
+        discountValue: promos.discountValue,
+        targetProductId: promos.targetProductId,
+        targetProductName: products.name,
+        paymentMethod: promos.paymentMethod,
+        code: promos.code,
+      })
+      .from(promos)
+      .leftJoin(
+        products,
+        and(
+          eq(promos.tenantId, products.tenantId),
+          eq(promos.targetProductId, products.id)
+        )
+      )
+      .where(
+        and(
+          eq(promos.tenantId, session.tenantId),
+          eq(promos.isActive, true)
+        )
+      )
+      .orderBy(asc(promos.name))
+      .limit(1000),
   ]);
 
-  return { products: productRows, categories: categoryRows };
+  return {
+    products: productRows,
+    categories: categoryRows,
+    activePromos: promoRows,
+  };
+}
+
+export async function searchPosMembers(
+  query: unknown
+): Promise<
+  | { success: true; members: PosMember[] }
+  | { success: false; message: string }
+> {
+  const session = await requireStoreSession();
+  const parsed = z.string().trim().min(1).max(100).safeParse(query);
+  if (!parsed.success) {
+    return { success: false, message: "Masukkan nama atau nomor HP member." };
+  }
+
+  const pattern = `%${parsed.data}%`;
+  const memberRows = await db
+    .select({
+      id: members.id,
+      name: members.name,
+      phone: members.phone,
+      totalPoints: members.totalPoints,
+    })
+    .from(members)
+    .where(
+      and(
+        eq(members.tenantId, session.tenantId),
+        eq(members.isActive, true),
+        sql`(${members.name} ILIKE ${pattern} OR ${members.phone} ILIKE ${pattern})`
+      )
+    )
+    .orderBy(asc(members.name))
+    .limit(10);
+
+  return { success: true, members: memberRows };
+}
+
+export async function previewCheckoutSale(
+  input: unknown
+): Promise<CheckoutPreviewResult> {
+  const session = await requireStoreSession();
+  const parsed = pricingInputSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      success: false,
+      message: parsed.error.issues[0]?.message ?? "Data transaksi tidak valid.",
+    };
+  }
+
+  const data = parsed.data;
+  let quantities: Map<number, number>;
+  try {
+    quantities = collectQuantities(data.items);
+  } catch (error) {
+    return {
+      success: false,
+      message:
+        error instanceof CheckoutFailure
+          ? error.message
+          : "Jumlah produk tidak valid.",
+    };
+  }
+  const productIds = [...quantities.keys()].sort((a, b) => a - b);
+  const [productRows, promoRows, memberRows, tenantRows] = await Promise.all([
+    db
+      .select({
+        id: products.id,
+        name: products.name,
+        sellPrice: products.sellPrice,
+        stock: products.stock,
+      })
+      .from(products)
+      .where(
+        and(
+          eq(products.tenantId, session.tenantId),
+          inArray(products.id, productIds),
+          eq(products.isActive, true)
+        )
+      ),
+    data.promoId === null
+      ? Promise.resolve([])
+      : db
+          .select({
+            id: promos.id,
+            name: promos.name,
+            discountType: promos.discountType,
+            discountValue: promos.discountValue,
+            targetProductId: promos.targetProductId,
+            paymentMethod: promos.paymentMethod,
+            code: promos.code,
+          })
+          .from(promos)
+          .where(
+            and(
+              eq(promos.id, data.promoId),
+              eq(promos.tenantId, session.tenantId),
+              eq(promos.isActive, true)
+            )
+          )
+          .limit(1),
+    data.memberId === null
+      ? Promise.resolve([])
+      : db
+          .select({
+            id: members.id,
+            name: members.name,
+            totalPoints: members.totalPoints,
+          })
+          .from(members)
+          .where(
+            and(
+              eq(members.id, data.memberId),
+              eq(members.tenantId, session.tenantId),
+              eq(members.isActive, true)
+            )
+          )
+          .limit(1),
+    db
+      .select({
+        pointsPerAmount: tenants.pointsPerAmount,
+        pointsEarned: tenants.pointsEarned,
+        pointValueRupiah: tenants.pointValueRupiah,
+      })
+      .from(tenants)
+      .where(eq(tenants.id, session.tenantId))
+      .limit(1),
+  ]);
+
+  if (productRows.length !== productIds.length) {
+    return {
+      success: false,
+      message: "Sebagian produk tidak lagi aktif. Muat ulang katalog.",
+    };
+  }
+  for (const product of productRows) {
+    const quantity = quantities.get(product.id);
+    if (quantity !== undefined && product.stock < quantity) {
+      return {
+        success: false,
+        message: `Stok ${product.name} tidak mencukupi. Tersedia ${product.stock}.`,
+      };
+    }
+  }
+
+  const promo = promoRows[0];
+  const member = memberRows[0];
+  const settings = tenantRows[0];
+  try {
+    verifyPromoCode(promo, data.promoCode);
+    if (data.promoId !== null && !promo) {
+      throw new CheckoutFailure("Promo tidak aktif atau tidak ditemukan.");
+    }
+    if (data.memberId !== null && !member) {
+      throw new CheckoutFailure("Member aktif tidak ditemukan.");
+    }
+    if (!settings) {
+      throw new CheckoutFailure("Pengaturan toko tidak ditemukan.");
+    }
+
+    const pricing = calculateCheckoutPricing({
+      items: productRows.map((product) => ({
+        productId: product.id,
+        sellPrice: product.sellPrice,
+        quantity: quantities.get(product.id) ?? 0,
+      })),
+      paymentMethod: data.paymentMethod,
+      promo: promo ?? null,
+      member: member ?? null,
+      settings,
+      pointsToRedeem: data.pointsToRedeem,
+    });
+
+    const preview: CheckoutPreview = {
+      ...pricing,
+      memberName: member?.name ?? null,
+      availablePoints: member?.totalPoints ?? 0,
+      productPrices: productRows.map((product) => ({
+        productId: product.id,
+        sellPrice: product.sellPrice,
+      })),
+    };
+    return { success: true, pricing: preview };
+  } catch (error) {
+    if (error instanceof CheckoutFailure || error instanceof CheckoutPricingError) {
+      return { success: false, message: error.message };
+    }
+    throw error;
+  }
 }
 
 export async function checkoutSale(input: unknown): Promise<CheckoutResult> {
@@ -128,13 +393,6 @@ export async function checkoutSale(input: unknown): Promise<CheckoutResult> {
   }
 
   const data: CheckoutInput = parsed.data;
-  if (data.discountAmount > 0 && session.role !== "owner") {
-    return {
-      success: false,
-      message: "Diskon hanya dapat diberikan oleh Owner.",
-    };
-  }
-
   if (data.paymentMethod === "cash") {
     if (data.cashReceived === null) {
       return {
@@ -156,13 +414,17 @@ export async function checkoutSale(input: unknown): Promise<CheckoutResult> {
     };
   }
 
-  const quantities = new Map<number, number>();
-  for (const item of data.items) {
-    const quantity = (quantities.get(item.productId) ?? 0) + item.quantity;
-    if (!Number.isSafeInteger(quantity) || quantity > MAX_INTEGER) {
-      return { success: false, message: "Jumlah produk terlalu besar." };
-    }
-    quantities.set(item.productId, quantity);
+  let quantities: Map<number, number>;
+  try {
+    quantities = collectQuantities(data.items);
+  } catch (error) {
+    return {
+      success: false,
+      message:
+        error instanceof CheckoutFailure
+          ? error.message
+          : "Jumlah produk tidak valid.",
+    };
   }
 
   try {
@@ -182,6 +444,8 @@ export async function checkoutSale(input: unknown): Promise<CheckoutResult> {
           status: transactions.status,
           subtotal: transactions.subtotal,
           promoDiscount: transactions.promoDiscount,
+          pointsDiscount: transactions.pointsDiscount,
+          pointsRedeemed: transactions.pointsRedeemed,
           totalAmount: transactions.totalAmount,
           cashReceived: transactions.cashReceived,
           cashChange: transactions.cashChange,
@@ -220,6 +484,15 @@ export async function checkoutSale(input: unknown): Promise<CheckoutResult> {
             )
           )
           .limit(1);
+        const pointEntries = await tx
+          .select({ pointsDelta: pointLedgers.pointsDelta })
+          .from(pointLedgers)
+          .where(
+            and(
+              eq(pointLedgers.tenantId, session.tenantId),
+              eq(pointLedgers.transactionId, existing.id)
+            )
+          );
 
         return {
           shortCode: existing.shortCode,
@@ -228,7 +501,14 @@ export async function checkoutSale(input: unknown): Promise<CheckoutResult> {
           paymentMethod: existing.paymentMethod,
           status: existing.status,
           subtotal: existing.subtotal,
-          discountAmount: existing.promoDiscount,
+          promoDiscount: existing.promoDiscount,
+          pointsDiscount: existing.pointsDiscount,
+          pointsRedeemed: existing.pointsRedeemed,
+          pointsEarned: pointEntries.reduce(
+            (total, entry) =>
+              entry.pointsDelta > 0 ? total + entry.pointsDelta : total,
+            0
+          ),
           totalAmount: existing.totalAmount,
           cashReceived: existing.cashReceived,
           cashChange: existing.cashChange,
@@ -267,7 +547,6 @@ export async function checkoutSale(input: unknown): Promise<CheckoutResult> {
         );
       }
 
-      let subtotal = 0;
       for (const product of lockedProducts) {
         const quantity = quantities.get(product.id);
         if (quantity === undefined) {
@@ -279,34 +558,103 @@ export async function checkoutSale(input: unknown): Promise<CheckoutResult> {
             `Stok ${product.name} tidak mencukupi. Tersedia ${product.stock}.`
           );
         }
-
-        const lineTotal = product.sellPrice * quantity;
-        if (!isIntegerTotal(lineTotal) || !isIntegerTotal(subtotal + lineTotal)) {
-          throw new CheckoutFailure("Total transaksi melebihi batas Rupiah.");
-        }
-
-        subtotal += lineTotal;
       }
 
-      if (data.discountAmount > subtotal) {
-        throw new CheckoutFailure("Diskon tidak boleh melebihi subtotal.");
+      const promoRows =
+        data.promoId === null
+          ? []
+          : await tx
+              .select({
+                id: promos.id,
+                name: promos.name,
+                discountType: promos.discountType,
+                discountValue: promos.discountValue,
+                targetProductId: promos.targetProductId,
+                paymentMethod: promos.paymentMethod,
+                code: promos.code,
+              })
+              .from(promos)
+              .where(
+                and(
+                  eq(promos.id, data.promoId),
+                  eq(promos.tenantId, session.tenantId),
+                  eq(promos.isActive, true)
+                )
+              )
+              .limit(1)
+              .for("update");
+      const memberRows =
+        data.memberId === null
+          ? []
+          : await tx
+              .select({
+                id: members.id,
+                name: members.name,
+                totalPoints: members.totalPoints,
+              })
+              .from(members)
+              .where(
+                and(
+                  eq(members.id, data.memberId),
+                  eq(members.tenantId, session.tenantId),
+                  eq(members.isActive, true)
+                )
+              )
+              .limit(1)
+              .for("update");
+      const tenantRows = await tx
+        .select({
+          pointsPerAmount: tenants.pointsPerAmount,
+          pointsEarned: tenants.pointsEarned,
+          pointValueRupiah: tenants.pointValueRupiah,
+        })
+        .from(tenants)
+        .where(eq(tenants.id, session.tenantId))
+        .limit(1);
+
+      const promo = promoRows[0];
+      const member = memberRows[0];
+      const settings = tenantRows[0];
+      verifyPromoCode(promo, data.promoCode);
+      if (data.promoId !== null && !promo) {
+        throw new CheckoutFailure("Promo tidak aktif atau tidak ditemukan.");
+      }
+      if (data.memberId !== null && !member) {
+        throw new CheckoutFailure("Member aktif tidak ditemukan.");
+      }
+      if (!settings) {
+        throw new CheckoutFailure("Pengaturan toko tidak ditemukan.");
       }
 
-      const totalAmount = subtotal - data.discountAmount;
-      if (data.paymentMethod === "debt" && totalAmount <= 0) {
+      const pricing = calculateCheckoutPricing({
+        items: lockedProducts.map((product) => ({
+          productId: product.id,
+          sellPrice: product.sellPrice,
+          quantity: quantities.get(product.id) ?? 0,
+        })),
+        paymentMethod: data.paymentMethod,
+        promo: promo ?? null,
+        member: member ?? null,
+        settings,
+        pointsToRedeem: data.pointsToRedeem,
+      });
+
+      if (data.quotedTotal !== pricing.totalAmount) {
         throw new CheckoutFailure(
-          "Total transaksi utang harus lebih dari Rp0."
+          "Total berubah sejak dihitung. Hitung ulang total sebelum membayar."
         );
       }
 
       const cashReceived =
         data.paymentMethod === "cash" ? data.cashReceived ?? 0 : 0;
-      if (data.paymentMethod === "cash" && cashReceived < totalAmount) {
+      if (data.paymentMethod === "cash" && cashReceived < pricing.totalAmount) {
         throw new CheckoutFailure("Uang yang diterima belum mencukupi.");
       }
 
       const cashChange =
-        data.paymentMethod === "cash" ? cashReceived - totalAmount : 0;
+        data.paymentMethod === "cash"
+          ? cashReceived - pricing.totalAmount
+          : 0;
       const shortCode = makeShortCode();
       const status = data.paymentMethod === "debt" ? "unpaid" : "paid";
 
@@ -317,10 +665,14 @@ export async function checkoutSale(input: unknown): Promise<CheckoutResult> {
           shortCode,
           cashierUserId: session.userId,
           cashierName: session.name,
+          memberId: pricing.memberId,
+          promoId: pricing.promoId,
           paymentMethod: data.paymentMethod,
-          subtotal,
-          promoDiscount: data.discountAmount,
-          totalAmount,
+          subtotal: pricing.subtotal,
+          promoDiscount: pricing.promoDiscount,
+          pointsDiscount: pricing.pointsDiscount,
+          pointsRedeemed: pricing.pointsRedeemed,
+          totalAmount: pricing.totalAmount,
           cashReceived,
           cashChange,
           status,
@@ -366,6 +718,48 @@ export async function checkoutSale(input: unknown): Promise<CheckoutResult> {
         }
       }
 
+      if (member && pricing.pointsRedeemed + pricing.pointsEarned > 0) {
+        const newBalance =
+          member.totalPoints - pricing.pointsRedeemed + pricing.pointsEarned;
+        const [updatedMember] = await tx
+          .update(members)
+          .set({ totalPoints: newBalance })
+          .where(
+            and(
+              eq(members.id, member.id),
+              eq(members.tenantId, session.tenantId),
+              eq(members.isActive, true)
+            )
+          )
+          .returning({ id: members.id });
+        if (!updatedMember) {
+          throw new CheckoutFailure(
+            "Saldo poin member berubah. Periksa kembali sebelum membayar."
+          );
+        }
+
+        const ledgerEntries = [];
+        if (pricing.pointsRedeemed > 0) {
+          ledgerEntries.push({
+            tenantId: session.tenantId,
+            memberId: member.id,
+            transactionId: transaction.id,
+            pointsDelta: -pricing.pointsRedeemed,
+            description: `Penukaran poin pada transaksi ${shortCode}`,
+          });
+        }
+        if (pricing.pointsEarned > 0) {
+          ledgerEntries.push({
+            tenantId: session.tenantId,
+            memberId: member.id,
+            transactionId: transaction.id,
+            pointsDelta: pricing.pointsEarned,
+            description: `Poin dari transaksi ${shortCode}`,
+          });
+        }
+        await tx.insert(pointLedgers).values(ledgerEntries);
+      }
+
       if (data.paymentMethod === "debt") {
         const noteParts = [
           data.debtCustomerPhone ? `No. HP: ${data.debtCustomerPhone}` : "",
@@ -377,9 +771,9 @@ export async function checkoutSale(input: unknown): Promise<CheckoutResult> {
           transactionId: transaction.id,
           customerName: data.debtCustomerName.trim(),
           customerNote: noteParts.length > 0 ? noteParts.join(" | ") : null,
-          totalDebt: totalAmount,
+          totalDebt: pricing.totalAmount,
           paidAmount: 0,
-          remainingAmount: totalAmount,
+          remainingAmount: pricing.totalAmount,
           status: "unpaid",
         });
       }
@@ -390,9 +784,12 @@ export async function checkoutSale(input: unknown): Promise<CheckoutResult> {
         createdAt: transaction.createdAt.toISOString(),
         paymentMethod: data.paymentMethod,
         status,
-        subtotal,
-        discountAmount: data.discountAmount,
-        totalAmount,
+        subtotal: pricing.subtotal,
+        promoDiscount: pricing.promoDiscount,
+        pointsDiscount: pricing.pointsDiscount,
+        pointsRedeemed: pricing.pointsRedeemed,
+        pointsEarned: pricing.pointsEarned,
+        totalAmount: pricing.totalAmount,
         cashReceived,
         cashChange,
         debtCustomerName:
@@ -412,9 +809,11 @@ export async function checkoutSale(input: unknown): Promise<CheckoutResult> {
     });
 
     revalidatePath("/pos");
+    revalidatePath("/members");
+    revalidatePath("/reports");
     return { success: true, receipt: result };
   } catch (error) {
-    if (error instanceof CheckoutFailure) {
+    if (error instanceof CheckoutFailure || error instanceof CheckoutPricingError) {
       return { success: false, message: error.message };
     }
 

@@ -3,12 +3,19 @@
 import Image from "next/image";
 import { useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
-import { checkoutSale } from "@/app/actions/pos";
+import {
+  checkoutSale,
+  previewCheckoutSale,
+  searchPosMembers,
+} from "@/app/actions/pos";
 import type {
   CheckoutInput,
+  CheckoutPreview,
   CheckoutReceipt,
+  PosMember,
   PosCategory,
   PosProduct,
+  PosPromo,
 } from "@/lib/pos-types";
 
 const fieldClassName =
@@ -32,7 +39,7 @@ type CartLine = {
 type PosTerminalProps = {
   categories: PosCategory[];
   products: PosProduct[];
-  role: "owner" | "staff";
+  activePromos: PosPromo[];
 };
 
 function formatRupiah(amount: number) {
@@ -156,16 +163,28 @@ function ReceiptDialog({
             <span>Subtotal</span>
             <span>Rp{formatRupiah(receipt.subtotal)}</span>
           </div>
-          {receipt.discountAmount > 0 ? (
+          {receipt.promoDiscount > 0 ? (
             <div className="flex justify-between">
-              <span>Diskon</span>
-              <span>- Rp{formatRupiah(receipt.discountAmount)}</span>
+              <span>Diskon promo</span>
+              <span>- Rp{formatRupiah(receipt.promoDiscount)}</span>
+            </div>
+          ) : null}
+          {receipt.pointsDiscount > 0 ? (
+            <div className="flex justify-between">
+              <span>Tukar {receipt.pointsRedeemed} poin</span>
+              <span>- Rp{formatRupiah(receipt.pointsDiscount)}</span>
             </div>
           ) : null}
           <div className="flex justify-between text-base font-bold">
             <span>{receipt.status === "unpaid" ? "Total utang" : "Total"}</span>
             <span>Rp{formatRupiah(receipt.totalAmount)}</span>
           </div>
+          {receipt.pointsEarned > 0 ? (
+            <div className="flex justify-between text-emerald-800">
+              <span>Poin didapat</span>
+              <span>{receipt.pointsEarned} poin</span>
+            </div>
+          ) : null}
           {receipt.paymentMethod === "cash" ? (
             <>
               <div className="flex justify-between">
@@ -195,7 +214,7 @@ function ReceiptDialog({
 export function PosTerminal({
   categories,
   products,
-  role,
+  activePromos,
 }: PosTerminalProps) {
   const [search, setSearch] = useState("");
   const [categoryId, setCategoryId] = useState("");
@@ -203,7 +222,16 @@ export function PosTerminal({
   const [cartOpen, setCartOpen] = useState(false);
   const [paymentMethod, setPaymentMethod] =
     useState<CheckoutInput["paymentMethod"]>("cash");
-  const [discountAmount, setDiscountAmount] = useState(0);
+  const [selectedPromoId, setSelectedPromoId] = useState("");
+  const [promoCode, setPromoCode] = useState("");
+  const [memberSearch, setMemberSearch] = useState("");
+  const [memberOptions, setMemberOptions] = useState<PosMember[]>([]);
+  const [selectedMember, setSelectedMember] = useState<PosMember | null>(null);
+  const [memberLookupPending, setMemberLookupPending] = useState(false);
+  const [pointsToRedeem, setPointsToRedeem] = useState(0);
+  const [checkoutPricing, setCheckoutPricing] =
+    useState<CheckoutPreview | null>(null);
+  const [pricingPending, setPricingPending] = useState(false);
   const [cashReceived, setCashReceived] = useState(0);
   const [debtCustomerName, setDebtCustomerName] = useState("");
   const [debtCustomerPhone, setDebtCustomerPhone] = useState("");
@@ -243,17 +271,18 @@ export function PosTerminal({
     });
   }, [categoryId, products, search]);
 
-  const subtotal = cart.reduce(
+  const cartSubtotal = cart.reduce(
     (sum, line) => sum + line.product.sellPrice * line.quantity,
     0
   );
-  const appliedDiscount = Math.min(discountAmount, subtotal);
-  const total = subtotal - appliedDiscount;
+  const subtotal = checkoutPricing?.subtotal ?? cartSubtotal;
+  const total = checkoutPricing?.totalAmount ?? subtotal;
   const change = Math.max(0, cashReceived - total);
   const itemCount = cart.reduce((sum, line) => sum + line.quantity, 0);
 
   function addProduct(product: PosProduct) {
     setMessage(null);
+    setCheckoutPricing(null);
     const existing = cart.find((line) => line.product.id === product.id);
     if (existing && existing.quantity >= product.stock) {
       setMessage(`Stok ${product.name} hanya ${product.stock}.`);
@@ -294,6 +323,7 @@ export function PosTerminal({
     }
 
     setMessage(null);
+    setCheckoutPricing(null);
     setCart((currentCart) =>
       currentCart.flatMap((line) => {
         if (line.product.id !== productId) {
@@ -310,9 +340,85 @@ export function PosTerminal({
     );
   }
 
+  async function findMembers() {
+    if (memberLookupPending) {
+      return;
+    }
+
+    setMemberLookupPending(true);
+    setMessage(null);
+    try {
+      const result = await searchPosMembers(memberSearch);
+      if (!result.success) {
+        setMemberOptions([]);
+        setMessage(result.message);
+        return;
+      }
+      setMemberOptions(result.members);
+      if (result.members.length === 0) {
+        setMessage("Tidak ada member aktif yang cocok dengan pencarian.");
+      }
+    } catch {
+      setMessage("Daftar member belum dapat dimuat. Silakan coba lagi.");
+    } finally {
+      setMemberLookupPending(false);
+    }
+  }
+
+  async function previewPricing() {
+    if (pricingPending || cart.length === 0) {
+      return;
+    }
+
+    setPricingPending(true);
+    setCheckoutPricing(null);
+    setMessage(null);
+    try {
+      const result = await previewCheckoutSale({
+        items: cart.map((line) => ({
+          productId: line.product.id,
+          quantity: line.quantity,
+        })),
+        paymentMethod,
+        promoId: selectedPromoId ? Number(selectedPromoId) : null,
+        promoCode,
+        memberId: selectedMember?.id ?? null,
+        pointsToRedeem,
+      });
+      if (!result.success) {
+        setCheckoutPricing(null);
+        setMessage(result.message);
+        return;
+      }
+      const currentPrices = new Map(
+        result.pricing.productPrices.map((product) => [
+          product.productId,
+          product.sellPrice,
+        ])
+      );
+      setCart((currentCart) =>
+        currentCart.map((line) => {
+          const sellPrice = currentPrices.get(line.product.id);
+          return sellPrice === undefined
+            ? line
+            : { ...line, product: { ...line.product, sellPrice } };
+        })
+      );
+      setCheckoutPricing(result.pricing);
+    } catch {
+      setMessage("Total belum dapat dihitung. Silakan coba lagi.");
+    } finally {
+      setPricingPending(false);
+    }
+  }
+
   async function submitCheckout(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending || cart.length === 0 || !isOnline) {
+      return;
+    }
+    if (!checkoutPricing) {
+      setMessage("Hitung total terlebih dahulu sebelum menyelesaikan pembayaran.");
       return;
     }
 
@@ -327,7 +433,11 @@ export function PosTerminal({
         })),
         idempotencyKey,
         paymentMethod,
-        discountAmount: role === "owner" ? appliedDiscount : 0,
+        promoId: selectedPromoId ? Number(selectedPromoId) : null,
+        promoCode,
+        memberId: selectedMember?.id ?? null,
+        pointsToRedeem,
+        quotedTotal: checkoutPricing.totalAmount,
         cashReceived: paymentMethod === "cash" ? cashReceived : null,
         debtCustomerName,
         debtCustomerPhone,
@@ -335,12 +445,19 @@ export function PosTerminal({
       });
 
       if (!result.success) {
+        setCheckoutPricing(null);
         setMessage(result.message);
         return;
       }
 
       setCart([]);
-      setDiscountAmount(0);
+      setSelectedPromoId("");
+      setPromoCode("");
+      setSelectedMember(null);
+      setMemberSearch("");
+      setMemberOptions([]);
+      setPointsToRedeem(0);
+      setCheckoutPricing(null);
       setCashReceived(0);
       setDebtCustomerName("");
       setDebtCustomerPhone("");
@@ -386,6 +503,7 @@ export function PosTerminal({
                   type="button"
                   aria-label={`Kurangi ${line.product.name}`}
                   onClick={() => changeQuantity(line.product.id, -1)}
+                  disabled={pricingPending}
                   className="grid h-11 w-11 place-items-center rounded-xl border border-[#5C0012]/20 bg-white text-lg font-bold"
                 >
                   −
@@ -397,7 +515,7 @@ export function PosTerminal({
                   type="button"
                   aria-label={`Tambah ${line.product.name}`}
                   onClick={() => changeQuantity(line.product.id, 1)}
-                  disabled={line.quantity >= line.product.stock}
+                  disabled={pricingPending || line.quantity >= line.product.stock}
                   className="grid h-11 w-11 place-items-center rounded-xl border border-[#5C0012]/20 bg-white text-lg font-bold disabled:opacity-40"
                 >
                   +
@@ -411,24 +529,183 @@ export function PosTerminal({
         </ul>
       )}
 
-      {role === "owner" ? (
-        <CurrencyInput
-          label="Diskon Owner"
-          onChange={setDiscountAmount}
-          value={discountAmount}
-        />
+      <label className="block text-sm font-semibold">
+        Promo
+        <select
+          className={`${fieldClassName} mt-2`}
+          value={selectedPromoId}
+          disabled={pricingPending}
+          onChange={(event) => {
+            setSelectedPromoId(event.currentTarget.value);
+            setPromoCode("");
+            setCheckoutPricing(null);
+          }}
+        >
+          <option value="">Tanpa promo</option>
+          {activePromos.map((promo) => (
+            <option key={promo.id} value={promo.id}>
+              {promo.name}
+              {promo.code ? ` · Kode ${promo.code}` : ""}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      {activePromos.find((promo) => String(promo.id) === selectedPromoId)
+        ?.code ? (
+        <label className="block text-sm font-semibold">
+          Kode promo
+          <input
+            className={`${fieldClassName} mt-2`}
+            value={promoCode}
+            disabled={pricingPending}
+            onChange={(event) => {
+              setPromoCode(event.currentTarget.value.toUpperCase());
+              setCheckoutPricing(null);
+            }}
+            autoCapitalize="characters"
+            autoComplete="off"
+            maxLength={80}
+            placeholder="Masukkan kode promo"
+          />
+        </label>
       ) : null}
+
+      <section className="space-y-3 rounded-2xl bg-[#F5F2ED] p-4">
+        <h3 className="font-semibold">Member & poin</h3>
+        {selectedMember ? (
+          <div className="flex items-start justify-between gap-3 rounded-xl bg-white p-3">
+            <div>
+              <p className="font-semibold">{selectedMember.name}</p>
+              <p className="mt-1 text-xs text-[#5C0012]/65">
+                {selectedMember.phone} ·{" "}
+                {checkoutPricing?.availablePoints ?? selectedMember.totalPoints}{" "}
+                poin
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={pricingPending}
+              onClick={() => {
+                setSelectedMember(null);
+                setPointsToRedeem(0);
+                setCheckoutPricing(null);
+              }}
+              className="min-h-10 rounded-lg border border-[#5C0012]/15 px-3 text-sm font-semibold"
+            >
+              Hapus
+            </button>
+          </div>
+        ) : (
+          <div className="flex gap-2">
+            <input
+              className={`${fieldClassName} min-w-0`}
+              value={memberSearch}
+              disabled={pricingPending}
+              onChange={(event) => {
+                setMemberSearch(event.currentTarget.value);
+                setMemberOptions([]);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void findMembers();
+                }
+              }}
+              placeholder="Cari nama atau nomor HP"
+              maxLength={100}
+            />
+            <button
+              type="button"
+              className={`${buttonClassName} shrink-0 px-3`}
+              onClick={() => void findMembers()}
+              disabled={
+                pricingPending || memberLookupPending || !memberSearch.trim()
+              }
+            >
+              {memberLookupPending ? "Mencari..." : "Cari"}
+            </button>
+          </div>
+        )}
+
+        {!selectedMember && memberOptions.length > 0 ? (
+          <ul className="max-h-40 space-y-2 overflow-y-auto">
+            {memberOptions.map((member) => (
+              <li key={member.id}>
+                <button
+                  type="button"
+                  className="w-full rounded-xl border border-[#5C0012]/10 bg-white p-3 text-left"
+                  disabled={pricingPending}
+                  onClick={() => {
+                    setSelectedMember(member);
+                    setMemberOptions([]);
+                    setMemberSearch("");
+                    setPointsToRedeem(0);
+                    setCheckoutPricing(null);
+                  }}
+                >
+                  <span className="block font-semibold">{member.name}</span>
+                  <span className="mt-1 block text-xs text-[#5C0012]/65">
+                    {member.phone} · {member.totalPoints} poin
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+
+        {selectedMember ? (
+          <label className="block text-sm font-semibold">
+            Poin yang ditukar
+            <input
+              className={`${fieldClassName} mt-2`}
+              type="number"
+              inputMode="numeric"
+              min={0}
+              max={
+                checkoutPricing?.availablePoints ?? selectedMember.totalPoints
+              }
+              step={1}
+              value={pointsToRedeem}
+              disabled={paymentMethod === "debt" || pricingPending}
+              onChange={(event) => {
+                const value = Number(event.currentTarget.value);
+                setPointsToRedeem(
+                  Number.isSafeInteger(value) && value >= 0 ? value : 0
+                );
+                setCheckoutPricing(null);
+              }}
+            />
+            {paymentMethod === "debt" ? (
+              <span className="mt-1 block text-xs font-normal text-[#5C0012]/65">
+                Poin tidak dapat ditukar pada transaksi utang.
+              </span>
+            ) : null}
+          </label>
+        ) : null}
+      </section>
 
       <label className="block text-sm font-semibold">
         Metode pembayaran
         <select
           className={`${fieldClassName} mt-2`}
           value={paymentMethod}
-          onChange={(event) =>
-            setPaymentMethod(
-              event.currentTarget.value as CheckoutInput["paymentMethod"]
-            )
-          }
+          disabled={pricingPending}
+          onChange={(event) => {
+            const value = event.currentTarget.value;
+            if (
+              value === "cash" ||
+              value === "qris" ||
+              value === "transfer" ||
+              value === "debt"
+            ) {
+              setPaymentMethod(value);
+              if (value === "debt") {
+                setPointsToRedeem(0);
+              }
+              setCheckoutPricing(null);
+            }
+          }}
         >
           <option value="cash">Tunai</option>
           <option value="qris">QRIS</option>
@@ -446,7 +723,9 @@ export function PosTerminal({
           />
           <div className="flex justify-between rounded-xl bg-[#5C0012]/5 px-4 py-3 text-sm font-semibold">
             <span>Kembalian</span>
-            <span>Rp{formatRupiah(change)}</span>
+            <span>
+              {checkoutPricing ? `Rp${formatRupiah(change)}` : "Hitung total"}
+            </span>
           </div>
         </>
       ) : null}
@@ -494,25 +773,48 @@ export function PosTerminal({
           <span>Subtotal ({itemCount} item)</span>
           <span>Rp{formatRupiah(subtotal)}</span>
         </div>
-        {appliedDiscount > 0 ? (
+        {checkoutPricing && checkoutPricing.promoDiscount > 0 ? (
           <div className="flex justify-between">
-            <span>Diskon</span>
-            <span>- Rp{formatRupiah(appliedDiscount)}</span>
+            <span>Diskon promo</span>
+            <span>- Rp{formatRupiah(checkoutPricing.promoDiscount)}</span>
+          </div>
+        ) : null}
+        {checkoutPricing && checkoutPricing.pointsDiscount > 0 ? (
+          <div className="flex justify-between">
+            <span>Tukar {checkoutPricing.pointsRedeemed} poin</span>
+            <span>- Rp{formatRupiah(checkoutPricing.pointsDiscount)}</span>
           </div>
         ) : null}
         <div className="flex justify-between text-base font-bold">
           <span>Total</span>
-          <span>Rp{formatRupiah(total)}</span>
+          <span>
+            {checkoutPricing
+              ? `Rp${formatRupiah(checkoutPricing.totalAmount)}`
+              : "Hitung total"}
+          </span>
         </div>
       </div>
+
+      <button
+        type="button"
+        onClick={() => void previewPricing()}
+        disabled={cart.length === 0 || pricingPending || pending}
+        className={`${buttonClassName} w-full border border-[#5C0012]/20 bg-white text-[#5C0012] hover:bg-[#5C0012]/5`}
+      >
+        {pricingPending ? "Menghitung..." : "Hitung diskon & total"}
+      </button>
 
       <button
         type="submit"
         disabled={
           pending ||
+          pricingPending ||
+          !checkoutPricing ||
           cart.length === 0 ||
           !isOnline ||
-          (paymentMethod === "cash" && cashReceived < total)
+          (paymentMethod === "cash" &&
+            checkoutPricing !== null &&
+            cashReceived < checkoutPricing.totalAmount)
         }
         className={`${buttonClassName} w-full`}
       >
@@ -598,7 +900,7 @@ export function PosTerminal({
                   key={product.id}
                   type="button"
                   onClick={() => addProduct(product)}
-                  disabled={product.stock < 1}
+                  disabled={pricingPending || product.stock < 1}
                   className="overflow-hidden rounded-2xl border border-[#5C0012]/10 bg-white text-left shadow-sm transition hover:border-[#5C0012]/30 hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5C0012] disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   <div className="relative aspect-[4/3] bg-[#F5F2ED]">
@@ -649,7 +951,11 @@ export function PosTerminal({
           className={`${buttonClassName} w-full justify-between`}
         >
           <span>Keranjang · {itemCount} item</span>
-          <span>Rp{formatRupiah(total)} · Checkout</span>
+          <span>
+            {checkoutPricing
+              ? `Rp${formatRupiah(total)} · Checkout`
+              : "Hitung total · Checkout"}
+          </span>
         </button>
       </div>
 

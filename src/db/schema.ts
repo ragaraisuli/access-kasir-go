@@ -21,6 +21,11 @@ export const paymentMethodEnum = pgEnum("payment_method", [
   "transfer",
   "debt",
 ]);
+export const debtPaymentMethodEnum = pgEnum("debt_payment_method", [
+  "cash",
+  "qris",
+  "transfer",
+]);
 export const transactionStatusEnum = pgEnum("transaction_status", [
   "paid",
   "unpaid",
@@ -121,7 +126,12 @@ export const tenants = pgTable("tenants", {
   pointsEarned: integer("points_earned").default(1).notNull(),
   pointValueRupiah: integer("point_value_rupiah").default(100).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
-});
+}, (table) => [
+  check(
+    "tenants_point_settings_positive",
+    sql`${table.pointsPerAmount} > 0 AND ${table.pointsEarned} > 0 AND ${table.pointValueRupiah} > 0`
+  ),
+]);
 
 export const storeMemberships = pgTable(
   "store_memberships",
@@ -218,6 +228,7 @@ export const members = pgTable(
   (table) => [
     unique("members_tenant_id_id_unique").on(table.tenantId, table.id),
     index("members_tenant_phone_idx").on(table.tenantId, table.phone),
+    index("members_tenant_name_idx").on(table.tenantId, table.name),
   ]
 );
 
@@ -240,12 +251,17 @@ export const promos = pgTable(
   },
   (table) => [
     unique("promos_tenant_id_id_unique").on(table.tenantId, table.id),
+    uniqueIndex("promos_tenant_code_idx").on(table.tenantId, table.code),
     index("promos_tenant_active_idx").on(table.tenantId, table.isActive),
     foreignKey({
       columns: [table.tenantId, table.targetProductId],
       foreignColumns: [products.tenantId, products.id],
       name: "promos_tenant_product_fk",
     }).onDelete("restrict"),
+    check(
+      "promos_discount_value_valid",
+      sql`${table.discountValue} > 0 AND (${table.discountType} <> 'percentage' OR ${table.discountValue} <= 100)`
+    ),
   ]
 );
 
@@ -262,6 +278,7 @@ export const transactions = pgTable(
       .references(() => authUsers.id, { onDelete: "restrict" }),
     cashierName: text("cashier_name").notNull(),
     memberId: integer("member_id"),
+    promoId: integer("promo_id"),
     paymentMethod: paymentMethodEnum("payment_method").notNull(),
     subtotal: integer("subtotal").notNull(),
     promoDiscount: integer("promo_discount").default(0).notNull(),
@@ -292,6 +309,11 @@ export const transactions = pgTable(
       columns: [table.tenantId, table.memberId],
       foreignColumns: [members.tenantId, members.id],
       name: "transactions_tenant_member_fk",
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [table.tenantId, table.promoId],
+      foreignColumns: [promos.tenantId, promos.id],
+      name: "transactions_tenant_promo_fk",
     }).onDelete("restrict"),
     check(
       "transactions_amounts_non_negative",
@@ -386,16 +408,26 @@ export const debtPayments = pgTable(
     debtId: integer("debt_id").notNull(),
     amount: integer("amount").notNull(),
     recordedByName: text("recorded_by_name").notNull(),
+    paymentMethod: debtPaymentMethodEnum("payment_method"),
+    idempotencyKey: text("idempotency_key"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (table) => [
     index("debt_payments_tenant_debt_idx").on(table.tenantId, table.debtId),
+    uniqueIndex("debt_payments_tenant_idempotency_idx").on(
+      table.tenantId,
+      table.idempotencyKey
+    ),
     foreignKey({
       columns: [table.tenantId, table.debtId],
       foreignColumns: [debts.tenantId, debts.id],
       name: "debt_payments_tenant_debt_fk",
     }).onDelete("restrict"),
     check("debt_payments_amount_positive", sql`${table.amount} > 0`),
+    check(
+      "debt_payments_method_valid",
+      sql`${table.paymentMethod} IS NULL OR ${table.paymentMethod} IN ('cash', 'qris', 'transfer')`
+    ),
   ]
 );
 

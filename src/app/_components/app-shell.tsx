@@ -20,13 +20,13 @@ type NavigationItem = {
 const commonItems: NavigationItem[] = [
   { label: "Kasir", href: "/pos" },
   { label: "Kelola Produk", href: "/products" },
-  { label: "Laporan & Riwayat" },
-  { label: "Utang Piutang" },
-  { label: "Membership" },
+  { label: "Laporan & Riwayat", href: "/reports" },
+  { label: "Utang Piutang", href: "/debts" },
+  { label: "Membership", href: "/members" },
 ];
 
 const ownerItems: NavigationItem[] = [
-  { label: "Diskon & Promo" },
+  { label: "Diskon & Promo", href: "/promos" },
   { label: "Dashboard", href: "/dashboard" },
   { label: "Kelola Staff", href: "/staff" },
   { label: "VOC" },

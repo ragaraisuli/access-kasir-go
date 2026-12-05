@@ -33,7 +33,7 @@ async function PosContent() {
       <PosTerminal
         categories={catalog.categories}
         products={catalog.products}
-        role={storeSession.role}
+        activePromos={catalog.activePromos}
       />
     </AppShell>
   );
