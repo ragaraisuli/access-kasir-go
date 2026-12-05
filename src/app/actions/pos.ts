@@ -641,7 +641,7 @@ export async function checkoutSale(input: unknown): Promise<CheckoutResult> {
 
       if (data.quotedTotal !== pricing.totalAmount) {
         throw new CheckoutFailure(
-          "Total berubah sejak dihitung. Hitung ulang total sebelum membayar."
+          "Total berubah sejak harga terakhir diperbarui. Periksa total terbaru sebelum membayar."
         );
       }
 

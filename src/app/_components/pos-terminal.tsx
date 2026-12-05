@@ -36,6 +36,16 @@ type CartLine = {
   quantity: number;
 };
 
+type CheckoutPricingRequest = Pick<
+  CheckoutInput,
+  | "items"
+  | "paymentMethod"
+  | "promoId"
+  | "promoCode"
+  | "memberId"
+  | "pointsToRedeem"
+>;
+
 type PosTerminalProps = {
   categories: PosCategory[];
   products: PosProduct[];
@@ -53,10 +63,12 @@ function parseCurrency(value: string) {
 }
 
 function CurrencyInput({
+  disabled = false,
   label,
   onChange,
   value,
 }: {
+  disabled?: boolean;
   label: string;
   onChange: (value: number) => void;
   value: number;
@@ -69,6 +81,7 @@ function CurrencyInput({
         <input
           className="min-w-0 flex-1 bg-transparent px-3 py-3 text-base outline-none"
           inputMode="numeric"
+          disabled={disabled}
           value={value > 0 ? formatRupiah(value) : ""}
           onChange={(event) => onChange(parseCurrency(event.currentTarget.value))}
           aria-label={label}
@@ -229,9 +242,19 @@ export function PosTerminal({
   const [selectedMember, setSelectedMember] = useState<PosMember | null>(null);
   const [memberLookupPending, setMemberLookupPending] = useState(false);
   const [pointsToRedeem, setPointsToRedeem] = useState(0);
-  const [checkoutPricing, setCheckoutPricing] =
-    useState<CheckoutPreview | null>(null);
-  const [pricingPending, setPricingPending] = useState(false);
+  const [checkoutPricingState, setCheckoutPricingState] = useState<{
+    request: CheckoutPricingRequest;
+    revision: number;
+    pricing: CheckoutPreview;
+  } | null>(null);
+  const [pricingRevision, setPricingRevision] = useState(0);
+  const [pricingPendingState, setPricingPendingState] = useState<{
+    request: CheckoutPricingRequest;
+    revision: number;
+  } | null>(null);
+  const [priceOverrides, setPriceOverrides] = useState<Record<number, number>>(
+    {}
+  );
   const [cashReceived, setCashReceived] = useState(0);
   const [debtCustomerName, setDebtCustomerName] = useState("");
   const [debtCustomerPhone, setDebtCustomerPhone] = useState("");
@@ -255,6 +278,100 @@ export function PosTerminal({
     };
   }, []);
 
+  const pricingRequest = useMemo<CheckoutPricingRequest>(
+    () => ({
+      items: cart.map((line) => ({
+        productId: line.product.id,
+        quantity: line.quantity,
+      })),
+      paymentMethod,
+      promoId: selectedPromoId ? Number(selectedPromoId) : null,
+      promoCode,
+      memberId: selectedMember?.id ?? null,
+      pointsToRedeem,
+    }),
+    [
+      cart,
+      paymentMethod,
+      pointsToRedeem,
+      promoCode,
+      selectedMember?.id,
+      selectedPromoId,
+    ]
+  );
+  const checkoutPricing =
+    checkoutPricingState?.request === pricingRequest &&
+    checkoutPricingState.revision === pricingRevision
+      ? checkoutPricingState.pricing
+      : null;
+  const pricingPending =
+    isOnline !== false &&
+    pricingPendingState?.request === pricingRequest &&
+    pricingPendingState.revision === pricingRevision;
+
+  useEffect(() => {
+    let cancelled = false;
+
+    if (pricingRequest.items.length === 0 || isOnline === false) {
+      return;
+    }
+
+    const timeout = window.setTimeout(async () => {
+      if (cancelled) {
+        return;
+      }
+
+      setPricingPendingState({
+        request: pricingRequest,
+        revision: pricingRevision,
+      });
+      try {
+        const result = await previewCheckoutSale(pricingRequest);
+        if (cancelled) {
+          return;
+        }
+
+        if (!result.success) {
+          setCheckoutPricingState(null);
+          setMessage(result.message);
+          return;
+        }
+
+        setPriceOverrides((current) => {
+          const next = { ...current };
+          for (const product of result.pricing.productPrices) {
+            next[product.productId] = product.sellPrice;
+          }
+          return next;
+        });
+        setCheckoutPricingState({
+          request: pricingRequest,
+          revision: pricingRevision,
+          pricing: result.pricing,
+        });
+      } catch {
+        if (!cancelled) {
+          setCheckoutPricingState(null);
+          setMessage("Harga belum dapat diperbarui. Periksa koneksi, lalu coba lagi.");
+        }
+      } finally {
+        if (!cancelled) {
+          setPricingPendingState((current) =>
+            current?.request === pricingRequest &&
+            current.revision === pricingRevision
+              ? null
+              : current
+          );
+        }
+      }
+    }, 200);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timeout);
+    };
+  }, [isOnline, pricingRequest, pricingRevision]);
+
   const visibleProducts = useMemo(() => {
     const normalizedSearch = search.trim().toLocaleLowerCase("id-ID");
 
@@ -271,18 +388,25 @@ export function PosTerminal({
     });
   }, [categoryId, products, search]);
 
+  function getSellPrice(product: PosProduct) {
+    return priceOverrides[product.id] ?? product.sellPrice;
+  }
+
   const cartSubtotal = cart.reduce(
-    (sum, line) => sum + line.product.sellPrice * line.quantity,
+    (sum, line) => sum + getSellPrice(line.product) * line.quantity,
     0
   );
   const subtotal = checkoutPricing?.subtotal ?? cartSubtotal;
-  const total = checkoutPricing?.totalAmount ?? subtotal;
+  const promoDiscount = checkoutPricing?.promoDiscount ?? 0;
+  const pointsDiscount = checkoutPricing?.pointsDiscount ?? 0;
+  const total =
+    checkoutPricing?.totalAmount ??
+    Math.max(0, subtotal - promoDiscount - pointsDiscount);
   const change = Math.max(0, cashReceived - total);
   const itemCount = cart.reduce((sum, line) => sum + line.quantity, 0);
 
   function addProduct(product: PosProduct) {
     setMessage(null);
-    setCheckoutPricing(null);
     const existing = cart.find((line) => line.product.id === product.id);
     if (existing && existing.quantity >= product.stock) {
       setMessage(`Stok ${product.name} hanya ${product.stock}.`);
@@ -323,7 +447,6 @@ export function PosTerminal({
     }
 
     setMessage(null);
-    setCheckoutPricing(null);
     setCart((currentCart) =>
       currentCart.flatMap((line) => {
         if (line.product.id !== productId) {
@@ -365,60 +488,17 @@ export function PosTerminal({
     }
   }
 
-  async function previewPricing() {
-    if (pricingPending || cart.length === 0) {
-      return;
-    }
-
-    setPricingPending(true);
-    setCheckoutPricing(null);
-    setMessage(null);
-    try {
-      const result = await previewCheckoutSale({
-        items: cart.map((line) => ({
-          productId: line.product.id,
-          quantity: line.quantity,
-        })),
-        paymentMethod,
-        promoId: selectedPromoId ? Number(selectedPromoId) : null,
-        promoCode,
-        memberId: selectedMember?.id ?? null,
-        pointsToRedeem,
-      });
-      if (!result.success) {
-        setCheckoutPricing(null);
-        setMessage(result.message);
-        return;
-      }
-      const currentPrices = new Map(
-        result.pricing.productPrices.map((product) => [
-          product.productId,
-          product.sellPrice,
-        ])
-      );
-      setCart((currentCart) =>
-        currentCart.map((line) => {
-          const sellPrice = currentPrices.get(line.product.id);
-          return sellPrice === undefined
-            ? line
-            : { ...line, product: { ...line.product, sellPrice } };
-        })
-      );
-      setCheckoutPricing(result.pricing);
-    } catch {
-      setMessage("Total belum dapat dihitung. Silakan coba lagi.");
-    } finally {
-      setPricingPending(false);
-    }
-  }
-
   async function submitCheckout(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending || cart.length === 0 || !isOnline) {
       return;
     }
     if (!checkoutPricing) {
-      setMessage("Hitung total terlebih dahulu sebelum menyelesaikan pembayaran.");
+      setMessage("Harga transaksi sedang diperbarui. Tunggu sebentar.");
+      return;
+    }
+    if (paymentMethod === "debt" && !debtCustomerName.trim()) {
+      setMessage("Nama pelanggan wajib diisi untuk transaksi utang.");
       return;
     }
 
@@ -445,8 +525,9 @@ export function PosTerminal({
       });
 
       if (!result.success) {
-        setCheckoutPricing(null);
+        setCheckoutPricingState(null);
         setMessage(result.message);
+        setPricingRevision((revision) => revision + 1);
         return;
       }
 
@@ -457,7 +538,7 @@ export function PosTerminal({
       setMemberSearch("");
       setMemberOptions([]);
       setPointsToRedeem(0);
-      setCheckoutPricing(null);
+      setCheckoutPricingState(null);
       setCashReceived(0);
       setDebtCustomerName("");
       setDebtCustomerPhone("");
@@ -469,6 +550,8 @@ export function PosTerminal({
       setMessage(
         "Transaksi belum dapat dikonfirmasi. Periksa koneksi, lalu coba lagi; pengiriman ulang aman."
       );
+      setCheckoutPricingState(null);
+      setPricingRevision((revision) => revision + 1);
     } finally {
       setPending(false);
     }
@@ -491,11 +574,11 @@ export function PosTerminal({
                 <div className="min-w-0">
                   <p className="truncate font-semibold">{line.product.name}</p>
                   <p className="mt-1 text-sm text-[#5C0012]/65">
-                    Rp{formatRupiah(line.product.sellPrice)}
+                    Rp{formatRupiah(getSellPrice(line.product))}
                   </p>
                 </div>
                 <strong className="shrink-0 text-sm">
-                  Rp{formatRupiah(line.product.sellPrice * line.quantity)}
+                  Rp{formatRupiah(getSellPrice(line.product) * line.quantity)}
                 </strong>
               </div>
               <div className="mt-3 flex items-center gap-2">
@@ -503,7 +586,7 @@ export function PosTerminal({
                   type="button"
                   aria-label={`Kurangi ${line.product.name}`}
                   onClick={() => changeQuantity(line.product.id, -1)}
-                  disabled={pricingPending}
+                  disabled={pending}
                   className="grid h-11 w-11 place-items-center rounded-xl border border-[#5C0012]/20 bg-white text-lg font-bold"
                 >
                   −
@@ -515,7 +598,7 @@ export function PosTerminal({
                   type="button"
                   aria-label={`Tambah ${line.product.name}`}
                   onClick={() => changeQuantity(line.product.id, 1)}
-                  disabled={pricingPending || line.quantity >= line.product.stock}
+                  disabled={pending || line.quantity >= line.product.stock}
                   className="grid h-11 w-11 place-items-center rounded-xl border border-[#5C0012]/20 bg-white text-lg font-bold disabled:opacity-40"
                 >
                   +
@@ -534,11 +617,11 @@ export function PosTerminal({
         <select
           className={`${fieldClassName} mt-2`}
           value={selectedPromoId}
-          disabled={pricingPending}
+          disabled={pending}
           onChange={(event) => {
             setSelectedPromoId(event.currentTarget.value);
             setPromoCode("");
-            setCheckoutPricing(null);
+            setMessage(null);
           }}
         >
           <option value="">Tanpa promo</option>
@@ -558,10 +641,10 @@ export function PosTerminal({
           <input
             className={`${fieldClassName} mt-2`}
             value={promoCode}
-            disabled={pricingPending}
+            disabled={pending}
             onChange={(event) => {
               setPromoCode(event.currentTarget.value.toUpperCase());
-              setCheckoutPricing(null);
+              setMessage(null);
             }}
             autoCapitalize="characters"
             autoComplete="off"
@@ -585,11 +668,11 @@ export function PosTerminal({
             </div>
             <button
               type="button"
-              disabled={pricingPending}
+              disabled={pending}
               onClick={() => {
                 setSelectedMember(null);
                 setPointsToRedeem(0);
-                setCheckoutPricing(null);
+                setMessage(null);
               }}
               className="min-h-10 rounded-lg border border-[#5C0012]/15 px-3 text-sm font-semibold"
             >
@@ -601,7 +684,7 @@ export function PosTerminal({
             <input
               className={`${fieldClassName} min-w-0`}
               value={memberSearch}
-              disabled={pricingPending}
+              disabled={pending}
               onChange={(event) => {
                 setMemberSearch(event.currentTarget.value);
                 setMemberOptions([]);
@@ -619,9 +702,7 @@ export function PosTerminal({
               type="button"
               className={`${buttonClassName} shrink-0 px-3`}
               onClick={() => void findMembers()}
-              disabled={
-                pricingPending || memberLookupPending || !memberSearch.trim()
-              }
+              disabled={pending || memberLookupPending || !memberSearch.trim()}
             >
               {memberLookupPending ? "Mencari..." : "Cari"}
             </button>
@@ -635,13 +716,13 @@ export function PosTerminal({
                 <button
                   type="button"
                   className="w-full rounded-xl border border-[#5C0012]/10 bg-white p-3 text-left"
-                  disabled={pricingPending}
+                  disabled={pending}
                   onClick={() => {
                     setSelectedMember(member);
                     setMemberOptions([]);
                     setMemberSearch("");
                     setPointsToRedeem(0);
-                    setCheckoutPricing(null);
+                    setMessage(null);
                   }}
                 >
                   <span className="block font-semibold">{member.name}</span>
@@ -667,13 +748,13 @@ export function PosTerminal({
               }
               step={1}
               value={pointsToRedeem}
-              disabled={paymentMethod === "debt" || pricingPending}
+              disabled={paymentMethod === "debt" || pending}
               onChange={(event) => {
                 const value = Number(event.currentTarget.value);
                 setPointsToRedeem(
                   Number.isSafeInteger(value) && value >= 0 ? value : 0
                 );
-                setCheckoutPricing(null);
+                setMessage(null);
               }}
             />
             {paymentMethod === "debt" ? (
@@ -690,7 +771,7 @@ export function PosTerminal({
         <select
           className={`${fieldClassName} mt-2`}
           value={paymentMethod}
-          disabled={pricingPending}
+          disabled={pending}
           onChange={(event) => {
             const value = event.currentTarget.value;
             if (
@@ -703,7 +784,7 @@ export function PosTerminal({
               if (value === "debt") {
                 setPointsToRedeem(0);
               }
-              setCheckoutPricing(null);
+              setMessage(null);
             }
           }}
         >
@@ -718,14 +799,16 @@ export function PosTerminal({
         <>
           <CurrencyInput
             label="Uang diterima"
-            onChange={setCashReceived}
+            disabled={pending}
+            onChange={(value) => {
+              setCashReceived(value);
+              setMessage(null);
+            }}
             value={cashReceived}
           />
           <div className="flex justify-between rounded-xl bg-[#5C0012]/5 px-4 py-3 text-sm font-semibold">
             <span>Kembalian</span>
-            <span>
-              {checkoutPricing ? `Rp${formatRupiah(change)}` : "Hitung total"}
-            </span>
+            <span>Rp{formatRupiah(change)}</span>
           </div>
         </>
       ) : null}
@@ -739,7 +822,11 @@ export function PosTerminal({
               maxLength={120}
               required
               value={debtCustomerName}
-              onChange={(event) => setDebtCustomerName(event.currentTarget.value)}
+              disabled={pending}
+              onChange={(event) => {
+                setDebtCustomerName(event.currentTarget.value);
+                setMessage(null);
+              }}
             />
           </label>
           <label className="block text-sm font-semibold">
@@ -749,9 +836,11 @@ export function PosTerminal({
               inputMode="tel"
               maxLength={40}
               value={debtCustomerPhone}
-              onChange={(event) =>
-                setDebtCustomerPhone(event.currentTarget.value)
-              }
+              disabled={pending}
+              onChange={(event) => {
+                setDebtCustomerPhone(event.currentTarget.value);
+                setMessage(null);
+              }}
             />
           </label>
           <label className="block text-sm font-semibold">
@@ -760,9 +849,11 @@ export function PosTerminal({
               className={`${fieldClassName} mt-2`}
               maxLength={300}
               value={debtCustomerNote}
-              onChange={(event) =>
-                setDebtCustomerNote(event.currentTarget.value)
-              }
+              disabled={pending}
+              onChange={(event) => {
+                setDebtCustomerNote(event.currentTarget.value);
+                setMessage(null);
+              }}
             />
           </label>
         </div>
@@ -773,36 +864,27 @@ export function PosTerminal({
           <span>Subtotal ({itemCount} item)</span>
           <span>Rp{formatRupiah(subtotal)}</span>
         </div>
-        {checkoutPricing && checkoutPricing.promoDiscount > 0 ? (
+        <div className="flex justify-between">
+          <span>Promo / diskon</span>
+          <span>- Rp{formatRupiah(promoDiscount)}</span>
+        </div>
+        {pointsToRedeem > 0 ? (
           <div className="flex justify-between">
-            <span>Diskon promo</span>
-            <span>- Rp{formatRupiah(checkoutPricing.promoDiscount)}</span>
-          </div>
-        ) : null}
-        {checkoutPricing && checkoutPricing.pointsDiscount > 0 ? (
-          <div className="flex justify-between">
-            <span>Tukar {checkoutPricing.pointsRedeemed} poin</span>
-            <span>- Rp{formatRupiah(checkoutPricing.pointsDiscount)}</span>
+            <span>Tukar {pointsToRedeem} poin</span>
+            <span>- Rp{formatRupiah(pointsDiscount)}</span>
           </div>
         ) : null}
         <div className="flex justify-between text-base font-bold">
           <span>Total</span>
-          <span>
-            {checkoutPricing
-              ? `Rp${formatRupiah(checkoutPricing.totalAmount)}`
-              : "Hitung total"}
-          </span>
+          <span>Rp{formatRupiah(total)}</span>
         </div>
       </div>
 
-      <button
-        type="button"
-        onClick={() => void previewPricing()}
-        disabled={cart.length === 0 || pricingPending || pending}
-        className={`${buttonClassName} w-full border border-[#5C0012]/20 bg-white text-[#5C0012] hover:bg-[#5C0012]/5`}
-      >
-        {pricingPending ? "Menghitung..." : "Hitung diskon & total"}
-      </button>
+      {pricingPending ? (
+        <p role="status" className="text-center text-sm text-[#5C0012]/65">
+          Memperbarui harga dan total...
+        </p>
+      ) : null}
 
       <button
         type="submit"
@@ -812,9 +894,8 @@ export function PosTerminal({
           !checkoutPricing ||
           cart.length === 0 ||
           !isOnline ||
-          (paymentMethod === "cash" &&
-            checkoutPricing !== null &&
-            cashReceived < checkoutPricing.totalAmount)
+          (paymentMethod === "cash" && cashReceived < total) ||
+          (paymentMethod === "debt" && !debtCustomerName.trim())
         }
         className={`${buttonClassName} w-full`}
       >
@@ -900,7 +981,7 @@ export function PosTerminal({
                   key={product.id}
                   type="button"
                   onClick={() => addProduct(product)}
-                  disabled={pricingPending || product.stock < 1}
+                  disabled={pending || product.stock < 1}
                   className="overflow-hidden rounded-2xl border border-[#5C0012]/10 bg-white text-left shadow-sm transition hover:border-[#5C0012]/30 hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5C0012] disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   <div className="relative aspect-[4/3] bg-[#F5F2ED]">
@@ -923,7 +1004,7 @@ export function PosTerminal({
                       {product.name}
                     </p>
                     <p className="mt-2 font-bold">
-                      Rp{formatRupiah(product.sellPrice)}
+                      Rp{formatRupiah(getSellPrice(product))}
                     </p>
                     <p className="mt-1 text-xs text-[#5C0012]/60">
                       Stok {product.stock}
@@ -951,11 +1032,7 @@ export function PosTerminal({
           className={`${buttonClassName} w-full justify-between`}
         >
           <span>Keranjang · {itemCount} item</span>
-          <span>
-            {checkoutPricing
-              ? `Rp${formatRupiah(total)} · Checkout`
-              : "Hitung total · Checkout"}
-          </span>
+          <span>Rp{formatRupiah(total)} · Checkout</span>
         </button>
       </div>
 
