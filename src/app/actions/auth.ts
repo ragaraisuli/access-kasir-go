@@ -1,5 +1,6 @@
 "use server";
 
+import { randomBytes } from "node:crypto";
 import { hashPassword } from "better-auth/crypto";
 import { z } from "zod";
 import { db } from "@/db";
@@ -46,7 +47,10 @@ export async function signUpStore(
   await db.transaction(async (tx) => {
     const [tenant] = await tx
       .insert(tenants)
-      .values({ name: storeName })
+      .values({
+        name: storeName,
+        publicFeedbackToken: randomBytes(32).toString("base64url"),
+      })
       .returning({ id: tenants.id });
 
     if (!tenant) {

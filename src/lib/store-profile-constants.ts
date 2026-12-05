@@ -1,0 +1,3 @@
+export const MAX_STORE_LOGO_SOURCE_BYTES = 5 * 1024 * 1024;
+export const MAX_STORE_LOGO_BYTES = 1024 * 1024;
+export const STORE_LOGO_MAX_EDGE = 512;

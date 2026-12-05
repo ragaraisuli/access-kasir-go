@@ -42,6 +42,11 @@ export const promoPaymentMethodEnum = pgEnum("promo_payment_method", [
   "debt",
 ]);
 export const debtStatusEnum = pgEnum("debt_status", ["unpaid", "paid"]);
+export const feedbackStatusEnum = pgEnum("feedback_status", [
+  "new",
+  "in_progress",
+  "resolved",
+]);
 
 // Better Auth tables; keep model and field names aligned with its Drizzle adapter.
 export const authUsers = pgTable("user", {
@@ -122,11 +127,15 @@ export const tenants = pgTable("tenants", {
   logoUrl: text("logo_url"),
   paperSize: text("paper_size").default("58mm").notNull(),
   savedPrinterName: text("saved_printer_name"),
+  publicFeedbackToken: text("public_feedback_token"),
   pointsPerAmount: integer("points_per_amount").default(10000).notNull(),
   pointsEarned: integer("points_earned").default(1).notNull(),
   pointValueRupiah: integer("point_value_rupiah").default(100).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (table) => [
+  uniqueIndex("tenants_public_feedback_token_idx").on(
+    table.publicFeedbackToken
+  ),
   check(
     "tenants_point_settings_positive",
     sql`${table.pointsPerAmount} > 0 AND ${table.pointsEarned} > 0 AND ${table.pointValueRupiah} > 0`
@@ -475,10 +484,21 @@ export const feedbacks = pgTable(
     rating: integer("rating").notNull(),
     category: text("category").notNull(),
     message: text("message").notNull(),
+    status: feedbackStatusEnum("status").default("new").notNull(),
+    followUpNote: text("follow_up_note"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
   },
   (table) => [
     index("feedbacks_tenant_created_at_idx").on(table.tenantId, table.createdAt),
+    index("feedbacks_tenant_status_created_idx").on(
+      table.tenantId,
+      table.status,
+      table.createdAt
+    ),
     check(
       "feedbacks_rating_valid",
       sql`${table.rating} BETWEEN 1 AND 5`

@@ -3,6 +3,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { del, put } from "@vercel/blob";
 import { MAX_PRODUCT_IMAGE_BYTES } from "@/lib/product-constants";
+import { MAX_STORE_LOGO_BYTES } from "@/lib/store-profile-constants";
 
 const imageExtensions = {
   "image/jpeg": "jpg",
@@ -53,16 +54,20 @@ function hasValidSignature(buffer: Buffer, contentType: string) {
   );
 }
 
-export async function uploadProductImage(
+async function uploadImage(
   file: File,
-  tenantId: number
+  tenantId: number,
+  folder: "products" | "stores",
+  maxBytes: number,
+  description: string,
+  maxSize: string
 ): Promise<string> {
   if (file.size === 0) {
-    throw new ProductImageError("Pilih foto produk yang valid.");
+    throw new ProductImageError(`Pilih ${description} yang valid.`);
   }
 
-  if (file.size > MAX_PRODUCT_IMAGE_BYTES) {
-    throw new ProductImageError("Ukuran foto produk maksimal 5 MB.");
+  if (file.size > maxBytes) {
+    throw new ProductImageError(`Ukuran ${description} maksimal ${maxSize}.`);
   }
 
   if (
@@ -70,7 +75,9 @@ export async function uploadProductImage(
     file.type !== "image/png" &&
     file.type !== "image/webp"
   ) {
-    throw new ProductImageError("Format foto harus JPG, PNG, atau WebP.");
+    throw new ProductImageError(
+      `Format ${description} harus JPG, PNG, atau WebP.`
+    );
   }
 
   const buffer = Buffer.from(await file.arrayBuffer());
@@ -80,17 +87,38 @@ export async function uploadProductImage(
   }
 
   const extension = imageExtensions[file.type as keyof typeof imageExtensions];
-  const blob = await put(
-    `products/${tenantId}/${randomUUID()}.${extension}`,
-    buffer,
-    {
-      access: "public",
-      token: getBlobToken(),
-      contentType: file.type,
-    }
-  );
+  const blob = await put(`${folder}/${tenantId}/${randomUUID()}.${extension}`, buffer, {
+    access: "public",
+    token: getBlobToken(),
+    contentType: file.type,
+  });
 
   return blob.url;
+}
+
+export function uploadProductImage(
+  file: File,
+  tenantId: number
+): Promise<string> {
+  return uploadImage(
+    file,
+    tenantId,
+    "products",
+    MAX_PRODUCT_IMAGE_BYTES,
+    "foto produk",
+    "5 MB"
+  );
+}
+
+export function uploadStoreLogo(file: File, tenantId: number): Promise<string> {
+  return uploadImage(
+    file,
+    tenantId,
+    "stores",
+    MAX_STORE_LOGO_BYTES,
+    "logo toko",
+    "1 MB"
+  );
 }
 
 export async function deleteProductImage(url: string): Promise<void> {
@@ -107,6 +135,31 @@ export async function deleteProductImage(url: string): Promise<void> {
     !parsedUrl.hostname.endsWith(".public.blob.vercel-storage.com")
   ) {
     throw new ProductImageError("Foto bukan berasal dari penyimpanan produk.");
+  }
+
+  await del(url, { token: getBlobToken() });
+}
+
+export async function deleteStoreLogo(
+  url: string,
+  tenantId: number
+): Promise<void> {
+  let parsedUrl: URL;
+
+  try {
+    parsedUrl = new URL(url);
+  } catch {
+    throw new ProductImageError("Alamat logo toko tidak valid.");
+  }
+
+  if (
+    parsedUrl.protocol !== "https:" ||
+    !parsedUrl.hostname.endsWith(".public.blob.vercel-storage.com") ||
+    !parsedUrl.pathname.startsWith(`/stores/${tenantId}/`)
+  ) {
+    throw new ProductImageError(
+      "Logo bukan berasal dari penyimpanan toko aktif."
+    );
   }
 
   await del(url, { token: getBlobToken() });

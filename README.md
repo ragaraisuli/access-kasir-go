@@ -20,11 +20,12 @@ You can start editing the page by modifying `app/page.tsx`. The page auto-update
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
-## Product image storage
+## Product and store image storage
 
-Product photos are stored in Vercel Blob. Create a Blob store and set its
-`BLOB_READ_WRITE_TOKEN` in `.env.local` for local development and in the
-deployment environment. Image uploads are unavailable until this token is set.
+Product photos and store logos are stored in Vercel Blob. Create a Blob store
+and set its `BLOB_READ_WRITE_TOKEN` in `.env.local` for local development and
+in the deployment environment. Image uploads are unavailable until this token
+is set. Store logos are resized to a maximum 512 px edge and 1 MB before upload.
 
 ## POS, receivables, membership, and promotions database schema
 
@@ -32,9 +33,10 @@ POS checkout stores the cash received and change alongside each transaction.
 Debt payment records store their payment method and an idempotency key so
 settlements remain auditable and retries cannot apply a payment twice.
 Membership checkout stores promo and point discounts, member/promo references,
-and point-ledger entries atomically with the transaction. After applying schema
-changes, sync the database with `npx drizzle-kit push` using the intended
-`DATABASE_URL`.
+and point-ledger entries atomically with the transaction. VOC stores a unique
+public feedback token per store and owner-managed status and follow-up notes.
+After applying schema changes, sync the database with `npx drizzle-kit push`
+using the intended `DATABASE_URL`.
 
 ## Learn More
 

@@ -29,8 +29,8 @@ const ownerItems: NavigationItem[] = [
   { label: "Diskon & Promo", href: "/promos" },
   { label: "Dashboard", href: "/dashboard" },
   { label: "Kelola Staff", href: "/staff" },
-  { label: "VOC" },
-  { label: "Profil Toko" },
+  { label: "VOC", href: "/voc" },
+  { label: "Profil Toko", href: "/store-profile" },
 ];
 
 export function AppShell({ children, role, storeName }: AppShellProps) {
