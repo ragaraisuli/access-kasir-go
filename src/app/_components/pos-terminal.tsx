@@ -359,8 +359,7 @@ export function PosTerminal({
   const [cartOpen, setCartOpen] = useState(false);
   const [paymentMethod, setPaymentMethod] =
     useState<CheckoutInput["paymentMethod"]>("cash");
-  const [selectedPromoId, setSelectedPromoId] = useState("");
-  const [promoCode, setPromoCode] = useState("");
+  const [promoCodeInput, setPromoCodeInput] = useState("");
   const [memberSearch, setMemberSearch] = useState("");
   const [memberOptions, setMemberOptions] = useState<PosMember[]>([]);
   const [selectedMember, setSelectedMember] = useState<PosMember | null>(null);
@@ -402,6 +401,67 @@ export function PosTerminal({
     };
   }, []);
 
+  const matchedPromo = useMemo(() => {
+    const normalizedCode = promoCodeInput.trim().toLocaleLowerCase("id-ID");
+    if (!normalizedCode) {
+      return null;
+    }
+
+    return (
+      activePromos.find(
+        (promo) =>
+          (promo.code ?? "").trim().toLocaleLowerCase("id-ID") ===
+          normalizedCode
+      ) ?? null
+    );
+  }, [activePromos, promoCodeInput]);
+
+  const effectivePromoId = matchedPromo?.id ?? null;
+  const effectivePromoCode = matchedPromo
+    ? (matchedPromo.code ?? promoCodeInput.trim().toUpperCase())
+    : promoCodeInput.trim().toUpperCase();
+
+  useEffect(() => {
+    let cancelled = false;
+    const trimmedQuery = memberSearch.trim();
+
+    if (selectedMember || !trimmedQuery || isOnline === false) {
+      return;
+    }
+
+    const timeout = window.setTimeout(async () => {
+      if (cancelled) {
+        return;
+      }
+
+      setMemberLookupPending(true);
+      try {
+        const result = await searchPosMembers(trimmedQuery);
+        if (cancelled) {
+          return;
+        }
+        if (result.success) {
+          setMemberOptions(result.members);
+        } else {
+          setMemberOptions([]);
+        }
+      } catch {
+        if (!cancelled) {
+          setMemberOptions([]);
+        }
+      } finally {
+        if (!cancelled) {
+          setMemberLookupPending(false);
+        }
+      }
+    }, 200);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timeout);
+    };
+  }, [isOnline, memberSearch, selectedMember]);
+
   const pricingRequest = useMemo<CheckoutPricingRequest>(
     () => ({
       items: cart.map((line) => ({
@@ -409,18 +469,18 @@ export function PosTerminal({
         quantity: line.quantity,
       })),
       paymentMethod,
-      promoId: selectedPromoId ? Number(selectedPromoId) : null,
-      promoCode,
+      promoId: effectivePromoId,
+      promoCode: effectivePromoCode,
       memberId: selectedMember?.id ?? null,
       pointsToRedeem,
     }),
     [
       cart,
+      effectivePromoCode,
+      effectivePromoId,
       paymentMethod,
       pointsToRedeem,
-      promoCode,
       selectedMember?.id,
-      selectedPromoId,
     ]
   );
   const checkoutPricing =
@@ -587,31 +647,6 @@ export function PosTerminal({
     );
   }
 
-  async function findMembers() {
-    if (memberLookupPending) {
-      return;
-    }
-
-    setMemberLookupPending(true);
-    setMessage(null);
-    try {
-      const result = await searchPosMembers(memberSearch);
-      if (!result.success) {
-        setMemberOptions([]);
-        setMessage(result.message);
-        return;
-      }
-      setMemberOptions(result.members);
-      if (result.members.length === 0) {
-        setMessage("Tidak ada member aktif yang cocok dengan pencarian.");
-      }
-    } catch {
-      setMessage("Daftar member belum dapat dimuat. Silakan coba lagi.");
-    } finally {
-      setMemberLookupPending(false);
-    }
-  }
-
   async function submitCheckout(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending || cart.length === 0 || !isOnline) {
@@ -637,8 +672,8 @@ export function PosTerminal({
         })),
         idempotencyKey,
         paymentMethod,
-        promoId: selectedPromoId ? Number(selectedPromoId) : null,
-        promoCode,
+        promoId: effectivePromoId,
+        promoCode: effectivePromoCode,
         memberId: selectedMember?.id ?? null,
         pointsToRedeem,
         quotedTotal: checkoutPricing.totalAmount,
@@ -656,8 +691,7 @@ export function PosTerminal({
       }
 
       setCart([]);
-      setSelectedPromoId("");
-      setPromoCode("");
+      setPromoCodeInput("");
       setSelectedMember(null);
       setMemberSearch("");
       setMemberOptions([]);
@@ -736,159 +770,146 @@ export function PosTerminal({
         </ul>
       )}
 
-      <label className="block text-sm font-semibold">
-        Promo
-        <select
-          className={`${fieldClassName} mt-2`}
-          value={selectedPromoId}
-          disabled={pending}
-          onChange={(event) => {
-            setSelectedPromoId(event.currentTarget.value);
-            setPromoCode("");
-            setMessage(null);
-          }}
-        >
-          <option value="">Tanpa promo</option>
-          {activePromos.map((promo) => (
-            <option key={promo.id} value={promo.id}>
-              {promo.name}
-              {promo.code ? ` · Kode ${promo.code}` : ""}
-            </option>
-          ))}
-        </select>
-      </label>
-
-      {activePromos.find((promo) => String(promo.id) === selectedPromoId)
-        ?.code ? (
-        <label className="block text-sm font-semibold">
-          Kode promo
+      <div className="space-y-3">
+        <div>
           <input
-            className={`${fieldClassName} mt-2`}
-            value={promoCode}
+            aria-label="Kode promo"
+            className={fieldClassName}
+            value={promoCodeInput}
             disabled={pending}
             onChange={(event) => {
-              setPromoCode(event.currentTarget.value.toUpperCase());
+              setPromoCodeInput(event.currentTarget.value);
               setMessage(null);
             }}
             autoCapitalize="characters"
             autoComplete="off"
             maxLength={80}
-            placeholder="Masukkan kode promo"
+            placeholder="Kode promo"
           />
-        </label>
-      ) : null}
+          {matchedPromo ? (
+            <p className="mt-1.5 text-xs font-medium text-emerald-800">
+              Promo aktif: {matchedPromo.name}
+            </p>
+          ) : null}
+        </div>
 
-      <section className="space-y-3 rounded-2xl bg-[#F5F2ED] p-4">
-        <h3 className="font-semibold">Member & poin</h3>
-        {selectedMember ? (
-          <div className="flex items-start justify-between gap-3 rounded-xl bg-white p-3">
-            <div>
-              <p className="font-semibold">{selectedMember.name}</p>
-              <p className="mt-1 text-xs text-[#5C0012]/65">
-                {selectedMember.phone} ·{" "}
-                {checkoutPricing?.availablePoints ?? selectedMember.totalPoints}{" "}
-                poin
-              </p>
+        <div className="space-y-2">
+          {selectedMember ? (
+            <div className="flex items-start justify-between gap-3 rounded-xl border border-[#5C0012]/15 bg-[#F5F2ED] p-3">
+              <div>
+                <p className="font-semibold">{selectedMember.name}</p>
+                <p className="mt-1 text-xs text-[#5C0012]/65">
+                  {selectedMember.phone} ·{" "}
+                  {checkoutPricing?.availablePoints ?? selectedMember.totalPoints}{" "}
+                  poin
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() => {
+                  setSelectedMember(null);
+                  setMemberOptions([]);
+                  setPointsToRedeem(0);
+                  setMessage(null);
+                }}
+                className="min-h-10 rounded-lg border border-[#5C0012]/15 bg-white px-3 text-sm font-semibold"
+              >
+                Hapus
+              </button>
             </div>
-            <button
-              type="button"
-              disabled={pending}
-              onClick={() => {
-                setSelectedMember(null);
-                setPointsToRedeem(0);
-                setMessage(null);
-              }}
-              className="min-h-10 rounded-lg border border-[#5C0012]/15 px-3 text-sm font-semibold"
-            >
-              Hapus
-            </button>
-          </div>
-        ) : (
-          <div className="flex gap-2">
-            <input
-              className={`${fieldClassName} min-w-0`}
-              value={memberSearch}
-              disabled={pending}
-              onChange={(event) => {
-                setMemberSearch(event.currentTarget.value);
-                setMemberOptions([]);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  void findMembers();
-                }
-              }}
-              placeholder="Cari nama atau nomor HP"
-              maxLength={100}
-            />
-            <button
-              type="button"
-              className={`${buttonClassName} shrink-0 px-3`}
-              onClick={() => void findMembers()}
-              disabled={pending || memberLookupPending || !memberSearch.trim()}
-            >
-              {memberLookupPending ? "Mencari..." : "Cari"}
-            </button>
-          </div>
-        )}
-
-        {!selectedMember && memberOptions.length > 0 ? (
-          <ul className="max-h-40 space-y-2 overflow-y-auto">
-            {memberOptions.map((member) => (
-              <li key={member.id}>
-                <button
-                  type="button"
-                  className="w-full rounded-xl border border-[#5C0012]/10 bg-white p-3 text-left"
-                  disabled={pending}
-                  onClick={() => {
-                    setSelectedMember(member);
+          ) : (
+            <div className="relative">
+              <input
+                aria-label="Cari nama atau no.hp"
+                className={fieldClassName}
+                value={memberSearch}
+                disabled={pending}
+                onChange={(event) => {
+                  const nextValue = event.currentTarget.value;
+                  setMemberSearch(nextValue);
+                  if (!nextValue.trim()) {
                     setMemberOptions([]);
-                    setMemberSearch("");
-                    setPointsToRedeem(0);
-                    setMessage(null);
-                  }}
-                >
-                  <span className="block font-semibold">{member.name}</span>
-                  <span className="mt-1 block text-xs text-[#5C0012]/65">
-                    {member.phone} · {member.totalPoints} poin
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
+                  }
+                }}
+                autoComplete="off"
+                placeholder="Cari nama atau no.hp"
+                maxLength={100}
+              />
 
-        {selectedMember ? (
-          <label className="block text-sm font-semibold">
-            Poin yang ditukar
-            <input
-              className={`${fieldClassName} mt-2`}
-              type="number"
-              inputMode="numeric"
-              min={0}
-              max={
-                checkoutPricing?.availablePoints ?? selectedMember.totalPoints
-              }
-              step={1}
-              value={pointsToRedeem}
-              disabled={paymentMethod === "debt" || pending}
-              onChange={(event) => {
-                const value = Number(event.currentTarget.value);
-                setPointsToRedeem(
-                  Number.isSafeInteger(value) && value >= 0 ? value : 0
-                );
-                setMessage(null);
-              }}
-            />
-            {paymentMethod === "debt" ? (
-              <span className="mt-1 block text-xs font-normal text-[#5C0012]/65">
-                Poin tidak dapat ditukar pada transaksi utang.
-              </span>
-            ) : null}
-          </label>
-        ) : null}
-      </section>
+              {memberSearch.trim() ? (
+                <div className="mt-1.5 rounded-xl border border-[#5C0012]/15 bg-white shadow-sm">
+                  {memberLookupPending ? (
+                    <p className="px-3 py-2.5 text-xs text-[#5C0012]/65">
+                      Mencari member...
+                    </p>
+                  ) : memberOptions.length > 0 ? (
+                    <ul className="max-h-44 divide-y divide-[#5C0012]/10 overflow-y-auto">
+                      {memberOptions.map((member) => (
+                        <li key={member.id}>
+                          <button
+                            type="button"
+                            className="w-full px-3 py-2.5 text-left transition-colors hover:bg-[#F5F2ED]"
+                            disabled={pending}
+                            onClick={() => {
+                              setSelectedMember(member);
+                              setMemberOptions([]);
+                              setMemberSearch(member.name);
+                              setPointsToRedeem(0);
+                              setMessage(null);
+                            }}
+                          >
+                            <span className="block text-sm font-semibold">
+                              {member.name}
+                            </span>
+                            <span className="mt-0.5 block text-xs text-[#5C0012]/65">
+                              {member.phone} · {member.totalPoints} poin
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="px-3 py-2.5 text-xs text-[#5C0012]/65">
+                      Tidak ada member/pelanggan yang cocok.
+                    </p>
+                  )}
+                </div>
+              ) : null}
+            </div>
+          )}
+
+          {selectedMember ? (
+            <label className="block text-sm font-semibold">
+              Poin yang ditukar
+              <input
+                className={`${fieldClassName} mt-2`}
+                type="number"
+                inputMode="numeric"
+                min={0}
+                max={
+                  checkoutPricing?.availablePoints ?? selectedMember.totalPoints
+                }
+                step={1}
+                value={pointsToRedeem}
+                disabled={paymentMethod === "debt" || pending}
+                onChange={(event) => {
+                  const value = Number(event.currentTarget.value);
+                  setPointsToRedeem(
+                    Number.isSafeInteger(value) && value >= 0 ? value : 0
+                  );
+                  setMessage(null);
+                }}
+              />
+              {paymentMethod === "debt" ? (
+                <span className="mt-1 block text-xs font-normal text-[#5C0012]/65">
+                  Poin tidak dapat ditukar pada transaksi utang.
+                </span>
+              ) : null}
+            </label>
+          ) : null}
+        </div>
+      </div>
 
       <label className="block text-sm font-semibold">
         Metode pembayaran
@@ -1042,9 +1063,6 @@ export function PosTerminal({
   return (
     <section className="pb-24 text-[#5C0012] sm:pb-8">
       <header className="mb-5">
-        <p className="text-sm font-semibold uppercase tracking-wide text-[#5C0012]/55">
-          Point of Sale
-        </p>
         <h1 className="mt-1 text-2xl font-bold sm:text-3xl">Kasir</h1>
         <p className="mt-2 text-sm text-[#5C0012]/70">
           Cari produk, masukkan ke keranjang, lalu selesaikan pembayaran.
