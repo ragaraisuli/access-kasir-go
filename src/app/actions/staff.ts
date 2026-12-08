@@ -7,9 +7,11 @@ import { z } from "zod";
 import { db } from "@/db";
 import {
   authAccounts,
+  authSessions,
   authUsers,
   storeMemberships,
   tenants,
+  transactions,
 } from "@/db/schema";
 import { getStoreSessionContext } from "@/lib/session";
 
@@ -23,6 +25,15 @@ const createStaffSchema = z.object({
     .min(8, "Password minimal 8 karakter.")
     .max(128, "Password maksimal 128 karakter."),
 });
+
+const updateStaffSchema = z.object({
+  membershipId: z.number().int().positive("Akun staff tidak valid."),
+  name: z.string().trim().min(1, "Nama staff wajib diisi.").max(120),
+  email: z.string().trim().email("Format email tidak valid.").max(320),
+  isActive: z.boolean(),
+});
+
+const membershipIdSchema = z.number().int().positive("Akun staff tidak valid.");
 
 export type StaffActionResult =
   | { success: true; message: string }
@@ -43,6 +54,15 @@ function isUniqueViolation(error: unknown) {
     error !== null &&
     "code" in error &&
     error.code === "23505"
+  );
+}
+
+function isForeignKeyViolation(error: unknown) {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === "23503"
   );
 }
 
@@ -183,6 +203,239 @@ export async function createStaff(
 
   revalidatePath("/staff");
   return { success: true, message: "Akun staff berhasil ditambahkan." };
+}
+
+export async function updateStaff(input: {
+  membershipId: number;
+  name: string;
+  email: string;
+  isActive: boolean;
+}): Promise<StaffActionResult> {
+  const owner = await getOwnerTenant();
+  if ("success" in owner) {
+    return owner;
+  }
+
+  const parsed = updateStaffSchema.safeParse({
+    membershipId: input.membershipId,
+    name: input.name,
+    email: input.email,
+    isActive: input.isActive,
+  });
+
+  if (!parsed.success) {
+    return {
+      success: false,
+      message: parsed.error.issues[0]?.message ?? "Data staff tidak valid.",
+    };
+  }
+
+  const normalizedEmail = parsed.data.email.toLowerCase();
+
+  try {
+    const result = await db.transaction(async (tx) => {
+      const [tenant] = await tx
+        .select({ id: tenants.id })
+        .from(tenants)
+        .where(eq(tenants.id, owner.tenantId))
+        .for("update")
+        .limit(1);
+
+      if (!tenant) {
+        return "missing" as const;
+      }
+
+      const [membership] = await tx
+        .select({
+          id: storeMemberships.id,
+          userId: storeMemberships.userId,
+        })
+        .from(storeMemberships)
+        .where(
+          and(
+            eq(storeMemberships.id, parsed.data.membershipId),
+            eq(storeMemberships.tenantId, owner.tenantId),
+            eq(storeMemberships.role, "staff")
+          )
+        )
+        .for("update")
+        .limit(1);
+
+      if (!membership) {
+        return "missing" as const;
+      }
+
+      const [duplicateEmail] = await tx
+        .select({ id: authUsers.id })
+        .from(authUsers)
+        .where(eq(authUsers.email, normalizedEmail))
+        .limit(1);
+
+      if (duplicateEmail && duplicateEmail.id !== membership.userId) {
+        return "email-exists" as const;
+      }
+
+      await tx
+        .update(storeMemberships)
+        .set({
+          name: parsed.data.name,
+          isActive: parsed.data.isActive,
+        })
+        .where(
+          and(
+            eq(storeMemberships.id, membership.id),
+            eq(storeMemberships.tenantId, owner.tenantId),
+            eq(storeMemberships.role, "staff")
+          )
+        );
+
+      await tx
+        .update(authUsers)
+        .set({
+          name: parsed.data.name,
+          email: normalizedEmail,
+        })
+        .where(eq(authUsers.id, membership.userId));
+
+      return "updated" as const;
+    });
+
+    if (result === "missing") {
+      return { success: false, message: "Akun staff tidak ditemukan." };
+    }
+
+    if (result === "email-exists") {
+      return {
+        success: false,
+        message: "Email tersebut sudah digunakan akun lain.",
+      };
+    }
+
+    revalidatePath("/staff");
+    return {
+      success: true,
+      message: "Data akun staff berhasil diperbarui.",
+    };
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      return {
+        success: false,
+        message: "Email tersebut sudah digunakan akun lain.",
+      };
+    }
+
+    throw error;
+  }
+}
+
+export async function deleteStaff(
+  membershipId: number
+): Promise<StaffActionResult> {
+  const owner = await getOwnerTenant();
+  if ("success" in owner) {
+    return owner;
+  }
+
+  const parsed = membershipIdSchema.safeParse(membershipId);
+  if (!parsed.success) {
+    return { success: false, message: "Akun staff tidak valid." };
+  }
+
+  try {
+    const result = await db.transaction(async (tx) => {
+      const [tenant] = await tx
+        .select({ id: tenants.id })
+        .from(tenants)
+        .where(eq(tenants.id, owner.tenantId))
+        .for("update")
+        .limit(1);
+
+      if (!tenant) {
+        return "missing" as const;
+      }
+
+      const [membership] = await tx
+        .select({
+          id: storeMemberships.id,
+          userId: storeMemberships.userId,
+        })
+        .from(storeMemberships)
+        .where(
+          and(
+            eq(storeMemberships.id, parsed.data),
+            eq(storeMemberships.tenantId, owner.tenantId),
+            eq(storeMemberships.role, "staff")
+          )
+        )
+        .for("update")
+        .limit(1);
+
+      if (!membership) {
+        return "missing" as const;
+      }
+
+      const [txCount] = await tx
+        .select({ value: count() })
+        .from(transactions)
+        .where(eq(transactions.cashierUserId, membership.userId));
+
+      if ((txCount?.value ?? 0) > 0) {
+        return "has-transactions" as const;
+      }
+
+      await tx
+        .delete(storeMemberships)
+        .where(
+          and(
+            eq(storeMemberships.id, membership.id),
+            eq(storeMemberships.tenantId, owner.tenantId),
+            eq(storeMemberships.role, "staff")
+          )
+        );
+
+      const [otherMemberships] = await tx
+        .select({ value: count() })
+        .from(storeMemberships)
+        .where(eq(storeMemberships.userId, membership.userId));
+
+      if ((otherMemberships?.value ?? 0) === 0) {
+        await tx
+          .delete(authSessions)
+          .where(eq(authSessions.userId, membership.userId));
+        await tx
+          .delete(authAccounts)
+          .where(eq(authAccounts.userId, membership.userId));
+        await tx.delete(authUsers).where(eq(authUsers.id, membership.userId));
+      }
+
+      return "deleted" as const;
+    });
+
+    if (result === "missing") {
+      return { success: false, message: "Akun staff tidak ditemukan." };
+    }
+
+    if (result === "has-transactions") {
+      return {
+        success: false,
+        message:
+          "Akun staff sudah memiliki riwayat transaksi sehingga tidak dapat dihapus. Gunakan tombol Nonaktifkan agar riwayat tetap aman.",
+      };
+    }
+
+    revalidatePath("/staff");
+    return { success: true, message: "Akun staff berhasil dihapus." };
+  } catch (error) {
+    if (isForeignKeyViolation(error)) {
+      return {
+        success: false,
+        message:
+          "Akun staff terkait data lain sehingga tidak dapat dihapus. Silakan nonaktifkan akun.",
+      };
+    }
+
+    throw error;
+  }
 }
 
 export async function setStaffActive(
