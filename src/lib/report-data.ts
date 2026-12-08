@@ -25,10 +25,10 @@ import {
 import type {
   DashboardPeriod,
   DashboardSalesSummary,
-  MonthlyTrendRow,
   PeakHourItem,
   ProductCapitalRow,
   ProductChartOption,
+  ProductYearlyMatrixRow,
   ProfitabilityRow,
   ReportFilters,
   ReportPaymentMethod,
@@ -38,21 +38,6 @@ import type {
 } from "@/lib/report-types";
 
 const PAGE_SIZE = 50;
-
-const MONTH_LABELS = [
-  "Jan",
-  "Feb",
-  "Mar",
-  "Apr",
-  "Mei",
-  "Jun",
-  "Jul",
-  "Agu",
-  "Sep",
-  "Okt",
-  "Nov",
-  "Des",
-];
 
 function nextCalendarDate(date: string) {
   const [year, month, day] = date.split("-").map(Number);
@@ -151,15 +136,6 @@ function makeEmptyPaymentMethods() {
   };
 }
 
-function makeEmptyMonthlyTrend(): MonthlyTrendRow[] {
-  return MONTH_LABELS.map((monthLabel, index) => ({
-    month: index + 1,
-    monthLabel,
-    totalAmount: 0,
-    transactionCount: 0,
-  }));
-}
-
 export async function querySalesReport(
   tenantId: number,
   filters: ReportFilters
@@ -235,7 +211,6 @@ export async function queryDashboardSalesSummary(
   const [
     groupedSummary,
     periodTransactions,
-    allTenantTransactions,
     periodSoldItems,
     allSoldItems,
     activeProducts,
@@ -273,14 +248,6 @@ export async function queryDashboardSalesSummary(
       ),
     db
       .select({
-        id: transactions.id,
-        createdAt: transactions.createdAt,
-        totalAmount: transactions.totalAmount,
-      })
-      .from(transactions)
-      .where(eq(transactions.tenantId, tenantId)),
-    db
-      .select({
         productId: transactionItems.productId,
         productName: transactionItems.productName,
         quantity: transactionItems.qty,
@@ -307,7 +274,6 @@ export async function queryDashboardSalesSummary(
         productId: transactionItems.productId,
         productName: transactionItems.productName,
         quantity: transactionItems.qty,
-        unitPrice: transactionItems.unitPrice,
         createdAt: transactions.createdAt,
       })
       .from(transactionItems)
@@ -488,25 +454,8 @@ export async function queryDashboardSalesSummary(
     (a, b) => b.grossProfit - a.grossProfit
   );
 
+  // Bangun matriks penjualan produk bulanan (Jan - Des) per tahun
   const yearsSet = new Set<number>([currentYear]);
-  const yearMonthlyMap = new Map<number, MonthlyTrendRow[]>();
-  const getYearTrend = (year: number) => {
-    yearsSet.add(year);
-    let list = yearMonthlyMap.get(year);
-    if (!list) {
-      list = makeEmptyMonthlyTrend();
-      yearMonthlyMap.set(year, list);
-    }
-    return list;
-  };
-
-  for (const tx of allTenantTransactions) {
-    const { year, month } = getJakartaHourAndMonthYear(tx.createdAt);
-    const trend = getYearTrend(year);
-    trend[month - 1].totalAmount += safeAggregateNumber(tx.totalAmount);
-    trend[month - 1].transactionCount += 1;
-  }
-
   const productOptionsMap = new Map<number, ProductChartOption>();
   for (const product of activeProducts) {
     productOptionsMap.set(product.id, {
@@ -517,22 +466,22 @@ export async function queryDashboardSalesSummary(
     });
   }
 
-  const productYearSeriesMap = new Map<string, MonthlyTrendRow[]>();
-  const getProductYearSeries = (year: number, productId: number) => {
+  // key: `${year}:${productId}` -> array 12 bulan (qty)
+  const qtyGridMap = new Map<string, number[]>();
+  const getQtyGrid = (year: number, productId: number) => {
     const key = `${year}:${productId}`;
-    let series = productYearSeriesMap.get(key);
-    if (!series) {
-      series = makeEmptyMonthlyTrend();
-      productYearSeriesMap.set(key, series);
+    let grid = qtyGridMap.get(key);
+    if (!grid) {
+      grid = Array(12).fill(0);
+      qtyGridMap.set(key, grid);
     }
-    return series;
+    return grid;
   };
 
   for (const soldItem of allSoldItems) {
     const { year, month } = getJakartaHourAndMonthYear(soldItem.createdAt);
     yearsSet.add(year);
     const quantity = safeAggregateNumber(soldItem.quantity);
-    const amount = safeAggregateNumber(soldItem.unitPrice) * quantity;
 
     if (!productOptionsMap.has(soldItem.productId)) {
       const meta = productMetaMap.get(soldItem.productId);
@@ -544,26 +493,39 @@ export async function queryDashboardSalesSummary(
       });
     }
 
-    const series = getProductYearSeries(year, soldItem.productId);
-    series[month - 1].totalAmount += amount;
-    series[month - 1].transactionCount += quantity;
+    const grid = getQtyGrid(year, soldItem.productId);
+    grid[month - 1] += quantity;
   }
 
   const availableYears = Array.from(yearsSet).sort((a, b) => b - a);
   const selectedYear = availableYears.includes(currentYear)
     ? currentYear
     : availableYears[0];
-  const monthlyTrend = getYearTrend(selectedYear);
-
   const productOptions = Array.from(productOptionsMap.values()).sort((a, b) =>
     a.productName.localeCompare(b.productName, "id-ID")
   );
-  const productMonthlySeries: Record<string, MonthlyTrendRow[]> = {};
-  for (const option of productOptions) {
-    productMonthlySeries[String(option.productId)] = getProductYearSeries(
-      selectedYear,
-      option.productId
+
+  const yearlyProductMatrixByYear: Record<string, ProductYearlyMatrixRow[]> = {};
+  for (const year of availableYears) {
+    const rows: ProductYearlyMatrixRow[] = productOptions.map((option) => {
+      const monthlyQuantities = [...getQtyGrid(year, option.productId)];
+      const yearlyTotalQty = monthlyQuantities.reduce((sumQty, q) => sumQty + q, 0);
+      return {
+        productId: option.productId,
+        productName: option.productName,
+        categoryId: option.categoryId,
+        categoryName: option.categoryName,
+        monthlyQuantities,
+        yearlyTotalQty,
+      };
+    });
+
+    rows.sort(
+      (a, b) =>
+        b.yearlyTotalQty - a.yearlyTotalQty ||
+        a.productName.localeCompare(b.productName, "id-ID")
     );
+    yearlyProductMatrixByYear[String(year)] = rows;
   }
 
   return {
@@ -583,11 +545,10 @@ export async function queryDashboardSalesSummary(
       alerts,
     },
     profitability,
-    monthlyTrend,
     availableYears,
     selectedYear,
     productOptions,
-    productMonthlySeries,
+    yearlyProductMatrixByYear,
   };
 }
 

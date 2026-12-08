@@ -75,6 +75,15 @@ export type MonthlyTrendRow = {
   transactionCount: number;
 };
 
+export type ProductYearlyMatrixRow = {
+  productId: number;
+  productName: string;
+  categoryId: number | null;
+  categoryName: string;
+  monthlyQuantities: number[]; // panjang 12 (Jan - Des) dalam pcs
+  yearlyTotalQty: number;
+};
+
 export type ProductChartOption = {
   productId: number;
   productName: string;
@@ -94,11 +103,10 @@ export type DashboardSalesSummary = {
   capitalValuation: ProductCapitalRow[];
   stockSummary: StockSummary;
   profitability: ProfitabilityRow[];
-  monthlyTrend: MonthlyTrendRow[];
   availableYears: number[];
   selectedYear: number;
   productOptions: ProductChartOption[];
-  productMonthlySeries: Record<string, MonthlyTrendRow[]>;
+  yearlyProductMatrixByYear: Record<string, ProductYearlyMatrixRow[]>;
 };
 
 export type SalesReportData = {

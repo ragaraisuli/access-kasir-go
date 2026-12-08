@@ -21,11 +21,41 @@ const paymentMethods = [
   { value: "debt", label: "Utang" },
 ] as const;
 
+const MONTH_HEADERS = [
+  "JAN",
+  "FEB",
+  "MAR",
+  "APR",
+  "MEI",
+  "JUN",
+  "JUL",
+  "AGU",
+  "SEP",
+  "OKT",
+  "NOV",
+  "DES",
+];
+
+const MONTH_SHORT_LABELS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "Mei",
+  "Jun",
+  "Jul",
+  "Agu",
+  "Sep",
+  "Okt",
+  "Nov",
+  "Des",
+];
+
 const buttonClassName =
   "inline-flex min-h-11 items-center justify-center rounded-xl border border-[#5C0012]/20 bg-white px-4 py-2 text-sm font-semibold text-[#5C0012] transition-colors hover:bg-[#5C0012]/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5C0012] disabled:cursor-not-allowed disabled:opacity-60";
 
 const selectClassName =
-  "min-h-11 rounded-xl border border-[#5C0012]/20 bg-white px-3 py-2 text-sm text-[#5C0012] outline-none focus:border-[#5C0012] focus:ring-2 focus:ring-[#5C0012]/15";
+  "min-h-10 rounded-xl border border-[#5C0012]/20 bg-white px-3 py-1.5 text-sm font-medium text-[#5C0012] outline-none focus:border-[#5C0012] focus:ring-2 focus:ring-[#5C0012]/15";
 
 function formatRupiah(amount: number) {
   return new Intl.NumberFormat("id-ID", {
@@ -49,11 +79,7 @@ export function SalesDashboard({ initialSummary }: SalesDashboardProps) {
   const [selectedYear, setSelectedYear] = useState<number>(
     initialSummary.selectedYear
   );
-  const [selectedProductId, setSelectedProductId] = useState<string>(
-    initialSummary.productOptions[0]
-      ? String(initialSummary.productOptions[0].productId)
-      : ""
-  );
+  const [selectedChartProductId, setSelectedChartProductId] = useState("all");
 
   async function selectPeriod(period: DashboardSalesSummary["period"]) {
     if (pendingPeriod !== null || period === summary.period) {
@@ -69,14 +95,8 @@ export function SalesDashboard({ initialSummary }: SalesDashboardProps) {
         return;
       }
       setSummary(result.data);
-      setSelectedYear(result.data.selectedYear);
-      if (
-        result.data.productOptions.length > 0 &&
-        !result.data.productOptions.some(
-          (option) => String(option.productId) === selectedProductId
-        )
-      ) {
-        setSelectedProductId(String(result.data.productOptions[0].productId));
+      if (!result.data.availableYears.includes(selectedYear)) {
+        setSelectedYear(result.data.selectedYear);
       }
     } catch {
       setErrorMessage(
@@ -95,8 +115,15 @@ export function SalesDashboard({ initialSummary }: SalesDashboardProps) {
     for (const item of summary.capitalValuation) {
       map.set(item.categoryName, item.categoryName);
     }
+    for (const option of summary.productOptions) {
+      map.set(option.categoryName, option.categoryName);
+    }
     return Array.from(map.values()).sort((a, b) => a.localeCompare(b, "id-ID"));
-  }, [summary.capitalValuation, summary.profitability]);
+  }, [
+    summary.capitalValuation,
+    summary.productOptions,
+    summary.profitability,
+  ]);
 
   const filteredProfitability = useMemo(() => {
     const minSold = Number(profitMinCount);
@@ -110,61 +137,50 @@ export function SalesDashboard({ initialSummary }: SalesDashboardProps) {
     });
   }, [profitCategory, profitMinCount, summary.profitability]);
 
-  const filteredProductOptions = useMemo(() => {
+  const yearlyMatrixRows = useMemo(() => {
+    const rows =
+      summary.yearlyProductMatrixByYear[String(selectedYear)] ?? [];
     if (trendCategory === "all") {
-      return summary.productOptions;
+      return rows;
     }
-    return summary.productOptions.filter(
-      (opt) => opt.categoryName === trendCategory
+    return rows.filter((row) => row.categoryName === trendCategory);
+  }, [selectedYear, summary.yearlyProductMatrixByYear, trendCategory]);
+
+  const activeChartProductId = useMemo(() => {
+    if (selectedChartProductId === "all") {
+      return "all";
+    }
+    const exists = yearlyMatrixRows.some(
+      (row) => String(row.productId) === selectedChartProductId
     );
-  }, [summary.productOptions, trendCategory]);
+    return exists ? selectedChartProductId : "all";
+  }, [selectedChartProductId, yearlyMatrixRows]);
 
-  const activeProductId = useMemo(() => {
-    if (
-      selectedProductId &&
-      filteredProductOptions.some(
-        (opt) => String(opt.productId) === selectedProductId
-      )
-    ) {
-      return selectedProductId;
+  const monthlyBarValues = useMemo(() => {
+    if (activeChartProductId !== "all") {
+      const target = yearlyMatrixRows.find(
+        (row) => String(row.productId) === activeChartProductId
+      );
+      return target ? target.monthlyQuantities : Array(12).fill(0);
     }
-    return filteredProductOptions[0]
-      ? String(filteredProductOptions[0].productId)
-      : "";
-  }, [filteredProductOptions, selectedProductId]);
 
-  const activeProductSeries = useMemo(() => {
-    if (!activeProductId) {
-      return summary.monthlyTrend;
+    const totals = Array(12).fill(0);
+    for (const row of yearlyMatrixRows) {
+      for (let i = 0; i < 12; i += 1) {
+        totals[i] += row.monthlyQuantities[i] ?? 0;
+      }
     }
-    return summary.productMonthlySeries[activeProductId] ?? summary.monthlyTrend;
-  }, [activeProductId, summary.monthlyTrend, summary.productMonthlySeries]);
+    return totals;
+  }, [activeChartProductId, yearlyMatrixRows]);
+
+  const maxBarValue = useMemo(
+    () => Math.max(1, ...monthlyBarValues),
+    [monthlyBarValues]
+  );
 
   const maxPeakHourAmount = useMemo(
-    () =>
-      Math.max(
-        1,
-        ...summary.peakHours.map((item) => item.totalAmount)
-      ),
+    () => Math.max(1, ...summary.peakHours.map((item) => item.totalAmount)),
     [summary.peakHours]
-  );
-
-  const maxMonthlyTrendAmount = useMemo(
-    () =>
-      Math.max(
-        1,
-        ...summary.monthlyTrend.map((item) => item.totalAmount)
-      ),
-    [summary.monthlyTrend]
-  );
-
-  const maxProductChartAmount = useMemo(
-    () =>
-      Math.max(
-        1,
-        ...activeProductSeries.map((item) => item.totalAmount)
-      ),
-    [activeProductSeries]
   );
 
   const totalCapitalValuation = useMemo(
@@ -378,7 +394,10 @@ export function SalesDashboard({ initialSummary }: SalesDashboardProps) {
           {summary.peakHours.map((slot) => {
             const widthPercent =
               slot.totalAmount > 0
-                ? Math.max(8, Math.round((slot.totalAmount / maxPeakHourAmount) * 100))
+                ? Math.max(
+                    8,
+                    Math.round((slot.totalAmount / maxPeakHourAmount) * 100)
+                  )
                 : 0;
             return (
               <div
@@ -545,122 +564,168 @@ export function SalesDashboard({ initialSummary }: SalesDashboardProps) {
         aria-labelledby="monthly-trend-heading"
         className="rounded-3xl border border-[#5C0012]/10 bg-white p-5 shadow-sm"
       >
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 id="monthly-trend-heading" className="text-lg font-bold">
-              Tren penjualan bulanan & grafik ({selectedYear})
+              Tren Penjualan Produk Bulanan ({selectedYear})
             </h2>
-            <p className="mt-1 text-xs text-[#5C0012]/65">
-              Pantau total penjualan bulanan toko dan grafik produk pilihan.
+            <p className="mt-0.5 text-xs text-[#5C0012]/65">
+              Melihat total kuantitas produk yang terjual setiap bulan dalam tahun pilihan
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
-            <select
-              aria-label="Filter kategori tren"
-              value={trendCategory}
-              onChange={(event) => setTrendCategory(event.currentTarget.value)}
-              className={selectClassName}
-            >
-              <option value="all">Semua kategori</option>
-              {categoryOptions.map((category) => (
-                <option key={category} value={category}>
-                  {category}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="Filter tahun tren"
-              value={String(selectedYear)}
-              onChange={(event) => setSelectedYear(Number(event.currentTarget.value))}
-              className={selectClassName}
-            >
-              {summary.availableYears.map((year) => (
-                <option key={year} value={String(year)}>
-                  {year}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="Pilih produk untuk grafik"
-              value={activeProductId}
-              onChange={(event) => setSelectedProductId(event.currentTarget.value)}
-              className={selectClassName}
-            >
-              {filteredProductOptions.length === 0 ? (
-                <option value="">Tidak ada produk</option>
-              ) : (
-                filteredProductOptions.map((option) => (
-                  <option
-                    key={option.productId}
-                    value={String(option.productId)}
-                  >
-                    {option.productName}
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1.5 text-xs font-semibold text-[#5C0012]/75">
+              <span>Kategori:</span>
+              <select
+                aria-label="Filter kategori tren"
+                value={trendCategory}
+                onChange={(event) =>
+                  setTrendCategory(event.currentTarget.value)
+                }
+                className={selectClassName}
+              >
+                <option value="all">Semua Kategori</option>
+                {categoryOptions.map((category) => (
+                  <option key={category} value={category}>
+                    {category}
                   </option>
-                ))
-              )}
-            </select>
+                ))}
+              </select>
+            </label>
+            <label className="flex items-center gap-1.5 text-xs font-semibold text-[#5C0012]/75">
+              <span>Pilih Tahun:</span>
+              <select
+                aria-label="Pilih tahun tren"
+                value={String(selectedYear)}
+                onChange={(event) =>
+                  setSelectedYear(Number(event.currentTarget.value))
+                }
+                className={selectClassName}
+              >
+                {summary.availableYears.map((year) => (
+                  <option key={year} value={String(year)}>
+                    {year}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
         </div>
 
-        <div className="mt-5 grid gap-6 lg:grid-cols-2">
-          <div className="rounded-2xl bg-[#F5F2ED] p-4">
-            <h3 className="text-sm font-bold">Total penjualan bulanan</h3>
-            <div className="mt-4 space-y-2.5">
-              {summary.monthlyTrend.map((row) => {
-                const percent =
-                  row.totalAmount > 0
-                    ? Math.max(
-                        4,
-                        Math.round((row.totalAmount / maxMonthlyTrendAmount) * 100)
-                      )
-                    : 0;
-                return (
-                  <div key={row.month} className="text-xs">
-                    <div className="flex justify-between gap-2 font-semibold">
-                      <span>{row.monthLabel}</span>
-                      <span>Rp{formatRupiah(row.totalAmount)}</span>
-                    </div>
-                    <div className="mt-1 h-2.5 w-full overflow-hidden rounded-full bg-white">
-                      <div
-                        className="h-full rounded-full bg-[#5C0012]"
-                        style={{ width: `${percent}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+        <div className="mt-4 overflow-x-auto rounded-2xl border border-[#5C0012]/10">
+          <table className="w-full min-w-[760px] border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-[#5C0012]/15 bg-[#F5F2ED]/70 text-[11px] font-bold uppercase tracking-wider text-[#5C0012]/65">
+                <th className="py-3 pl-4 pr-3">PRODUK</th>
+                <th className="py-3 px-2">KATEGORI</th>
+                {MONTH_HEADERS.map((month) => (
+                  <th key={month} className="py-3 px-1.5 text-center">
+                    {month}
+                  </th>
+                ))}
+                <th className="py-3 pl-2 pr-4 text-right">TOTAL TAHUN</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#5C0012]/10">
+              {yearlyMatrixRows.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={15}
+                    className="py-6 text-center text-sm text-[#5C0012]/60"
+                  >
+                    Belum ada produk pada kategori yang dipilih.
+                  </td>
+                </tr>
+              ) : (
+                yearlyMatrixRows.map((row) => (
+                  <tr
+                    key={row.productId}
+                    className="transition-colors hover:bg-[#F5F2ED]/40"
+                  >
+                    <td className="py-3 pl-4 pr-3 font-semibold text-[#5C0012]">
+                      {row.productName}
+                    </td>
+                    <td className="py-3 px-2">
+                      <span className="inline-block rounded-md border border-[#5C0012]/15 bg-[#F5F2ED] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[#5C0012]/75">
+                        {row.categoryName}
+                      </span>
+                    </td>
+                    {row.monthlyQuantities.map((qty, index) => (
+                      <td
+                        key={`${row.productId}-${index}`}
+                        className={
+                          qty > 0
+                            ? "py-3 px-1.5 text-center font-bold text-[#5C0012]"
+                            : "py-3 px-1.5 text-center text-[#5C0012]/30"
+                        }
+                      >
+                        {formatRupiah(qty)}
+                      </td>
+                    ))}
+                    <td className="py-3 pl-2 pr-4 text-right font-bold text-emerald-700">
+                      {formatRupiah(row.yearlyTotalQty)} pcs
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="mt-6 border-t border-[#5C0012]/10 pt-5">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[#5C0012]/75">
+              GRAFIK PENJUALAN BULANAN ({selectedYear})
+            </h3>
+            <label className="flex items-center gap-2 text-xs font-semibold text-[#5C0012]/75">
+              <span>Pilih Produk:</span>
+              <select
+                aria-label="Pilih produk untuk grafik"
+                value={activeChartProductId}
+                onChange={(event) =>
+                  setSelectedChartProductId(event.currentTarget.value)
+                }
+                className={selectClassName}
+              >
+                <option value="all">Semua Produk (Total Kategori)</option>
+                {yearlyMatrixRows.map((row) => (
+                  <option key={row.productId} value={String(row.productId)}>
+                    {row.productName}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
 
-          <div className="rounded-2xl bg-[#F5F2ED] p-4">
-            <h3 className="text-sm font-bold">
-              Grafik produk terpilih ({selectedYear})
-            </h3>
-            <div className="mt-4 space-y-2.5">
-              {activeProductSeries.map((row) => {
-                const percent =
-                  row.totalAmount > 0
-                    ? Math.max(
-                        4,
-                        Math.round(
-                          (row.totalAmount / maxProductChartAmount) * 100
-                        )
-                      )
-                    : 0;
+          <div className="mt-3 overflow-x-auto rounded-2xl border border-[#5C0012]/10 bg-[#F5F2ED]/50 p-4">
+            <div className="grid min-w-[640px] grid-cols-12 items-end gap-2.5">
+              {MONTH_SHORT_LABELS.map((label, index) => {
+                const value = monthlyBarValues[index] ?? 0;
+                const heightPercent =
+                  value > 0
+                    ? Math.max(8, Math.round((value / maxBarValue) * 100))
+                    : 2;
                 return (
-                  <div key={row.month} className="text-xs">
-                    <div className="flex justify-between gap-2 font-semibold">
-                      <span>{row.monthLabel}</span>
-                      <span>
-                        Rp{formatRupiah(row.totalAmount)} ({row.transactionCount}x)
-                      </span>
-                    </div>
-                    <div className="mt-1 h-2.5 w-full overflow-hidden rounded-full bg-white">
+                  <div
+                    key={label}
+                    className="flex flex-col items-center gap-1.5"
+                  >
+                    <span className="h-4 text-[11px] font-bold text-[#5C0012]">
+                      {value > 0 ? formatRupiah(value) : ""}
+                    </span>
+                    <div className="flex h-28 w-full items-end overflow-hidden rounded-lg bg-[#5C0012]/10">
                       <div
-                        className="h-full rounded-full bg-[#720018]"
-                        style={{ width: `${percent}%` }}
+                        className={
+                          value > 0
+                            ? "w-full rounded-t-md bg-[#5C0012] transition-all duration-300"
+                            : "w-full bg-[#5C0012]/35"
+                        }
+                        style={{ height: `${heightPercent}%` }}
                       />
                     </div>
+                    <span className="text-[11px] font-semibold text-[#5C0012]/75">
+                      {label}
+                    </span>
                   </div>
                 );
               })}
