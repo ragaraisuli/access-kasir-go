@@ -1,6 +1,7 @@
 import {
   boolean,
   check,
+  date,
   foreignKey,
   index,
   integer,
@@ -197,6 +198,7 @@ export const products = pgTable(
     sellPrice: integer("sell_price").default(0).notNull(),
     stock: integer("stock").default(0).notNull(),
     imageUrl: text("image_url"),
+    expiredAt: date("expired_at", { mode: "string" }),
     isActive: boolean("is_active").default(true).notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },

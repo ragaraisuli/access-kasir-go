@@ -2,11 +2,14 @@ import "server-only";
 
 import {
   and,
+  asc,
   count,
   desc,
   eq,
   gte,
   ilike,
+  isNotNull,
+  lte,
   lt,
   or,
   sum,
@@ -25,6 +28,7 @@ import {
 import type {
   DashboardPeriod,
   DashboardSalesSummary,
+  ExpirationAlertItem,
   PeakHourItem,
   ProductCapitalRow,
   ProductChartOption,
@@ -214,6 +218,7 @@ export async function queryDashboardSalesSummary(
     periodSoldItems,
     allSoldItems,
     activeProducts,
+    expiringProducts,
     openDebts,
   ] = await Promise.all([
     db
@@ -293,6 +298,7 @@ export async function queryDashboardSalesSummary(
         categoryName: categories.name,
         stock: products.stock,
         costPrice: products.costPrice,
+        expiredAt: products.expiredAt,
       })
       .from(products)
       .leftJoin(
@@ -303,6 +309,23 @@ export async function queryDashboardSalesSummary(
         )
       )
       .where(and(eq(products.tenantId, tenantId), eq(products.isActive, true))),
+    db
+      .select({
+        id: products.id,
+        name: products.name,
+        stock: products.stock,
+        expiredAt: products.expiredAt,
+      })
+      .from(products)
+      .where(
+        and(
+          eq(products.tenantId, tenantId),
+          eq(products.isActive, true),
+          isNotNull(products.expiredAt),
+          lte(products.expiredAt, shiftJakartaDate(today, 7))
+        )
+      )
+      .orderBy(asc(products.expiredAt), asc(products.id)),
     db
       .select({
         totalDebt: debts.totalDebt,
@@ -331,6 +354,31 @@ export async function queryDashboardSalesSummary(
   const transactionCount = Object.values(paymentMethods).reduce(
     (acc, method) => acc + method.transactionCount,
     0
+  );
+  const expirationAlerts: ExpirationAlertItem[] = expiringProducts.map(
+    (product) => {
+      const expiredAt = product.expiredAt;
+      if (expiredAt === null) {
+        throw new Error("Produk dalam peringatan harus memiliki tanggal expired.");
+      }
+
+      const [expiredYear, expiredMonth, expiredDay] = expiredAt
+        .split("-")
+        .map(Number);
+      const [todayYear, todayMonth, todayDay] = today.split("-").map(Number);
+
+      return {
+        productId: product.id,
+        productName: product.name,
+        stock: product.stock,
+        expiredAt,
+        daysUntilExpiration: Math.floor(
+          (Date.UTC(expiredYear, expiredMonth - 1, expiredDay) -
+            Date.UTC(todayYear, todayMonth - 1, todayDay)) /
+            86_400_000
+        ),
+      };
+    }
   );
   const totalRevenue = periodTransactions.reduce(
     (acc, tx) => acc + safeAggregateNumber(tx.subtotal),
@@ -370,6 +418,7 @@ export async function queryDashboardSalesSummary(
         categoryId: product.categoryId,
         categoryName: product.categoryName ?? "Tanpa kategori",
         productName: product.name,
+        expiredAt: product.expiredAt,
       },
     ])
   );
@@ -392,6 +441,7 @@ export async function queryDashboardSalesSummary(
       stock,
       costPrice,
       assetValue: stock * costPrice,
+      expiredAt: product.expiredAt,
     });
 
     if (stock === 0) {
@@ -402,6 +452,7 @@ export async function queryDashboardSalesSummary(
         categoryName,
         stock,
         status: "out",
+        expiredAt: product.expiredAt,
       });
     } else if (stock <= 5) {
       lowCount += 1;
@@ -411,6 +462,7 @@ export async function queryDashboardSalesSummary(
         categoryName,
         stock,
         status: "low",
+        expiredAt: product.expiredAt,
       });
     } else {
       safeCount += 1;
@@ -443,6 +495,7 @@ export async function queryDashboardSalesSummary(
         categoryId: meta?.categoryId ?? null,
         categoryName: meta?.categoryName ?? "Tanpa kategori",
         productName: meta?.productName ?? item.productName,
+        expiredAt: meta?.expiredAt ?? null,
         quantitySold,
         revenue,
         costOfGoodsSold,
@@ -463,6 +516,7 @@ export async function queryDashboardSalesSummary(
       productName: product.name,
       categoryId: product.categoryId,
       categoryName: product.categoryName ?? "Tanpa kategori",
+      expiredAt: product.expiredAt,
     });
   }
 
@@ -490,6 +544,7 @@ export async function queryDashboardSalesSummary(
         productName: meta?.productName ?? soldItem.productName,
         categoryId: meta?.categoryId ?? null,
         categoryName: meta?.categoryName ?? "Tanpa kategori",
+        expiredAt: meta?.expiredAt ?? null,
       });
     }
 
@@ -515,6 +570,7 @@ export async function queryDashboardSalesSummary(
         productName: option.productName,
         categoryId: option.categoryId,
         categoryName: option.categoryName,
+        expiredAt: option.expiredAt,
         monthlyQuantities,
         yearlyTotalQty,
       };
@@ -544,6 +600,7 @@ export async function queryDashboardSalesSummary(
       outCount,
       alerts,
     },
+    expirationAlerts,
     profitability,
     availableYears,
     selectedYear,

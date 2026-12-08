@@ -64,6 +64,62 @@ function formatRupiah(amount: number) {
   return new Intl.NumberFormat("id-ID").format(amount);
 }
 
+function getJakartaToday() {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const values = Object.fromEntries(
+    parts.map((part) => [part.type, part.value])
+  );
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+function getExpirationStatus(expiredAt: string, today: string) {
+  const [expiredYear, expiredMonth, expiredDay] = expiredAt
+    .split("-")
+    .map(Number);
+  const [todayYear, todayMonth, todayDay] = today.split("-").map(Number);
+  const remainingDays = Math.floor(
+    (Date.UTC(expiredYear, expiredMonth - 1, expiredDay) -
+      Date.UTC(todayYear, todayMonth - 1, todayDay)) /
+      86_400_000
+  );
+
+  if (remainingDays < 0) {
+    return { label: "Expired", className: "bg-red-50 text-red-800" };
+  }
+
+  if (remainingDays <= 7) {
+    return {
+      label: remainingDays === 0 ? "Hari ini" : `Sisa ${remainingDays} hari`,
+      className: "bg-amber-50 text-amber-800",
+    };
+  }
+
+  return { label: "Aman", className: "bg-emerald-50 text-emerald-800" };
+}
+
+function ExpirationBadge({
+  expiredAt,
+  today,
+}: {
+  expiredAt: string;
+  today: string;
+}) {
+  const status = getExpirationStatus(expiredAt, today);
+
+  return (
+    <span
+      className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${status.className}`}
+    >
+      {status.label}
+    </span>
+  );
+}
+
 function CurrencyInput({
   initialValue = 0,
   label,
@@ -317,6 +373,19 @@ function ProductForm({
         </select>
       </label>
 
+      <label className="block text-sm font-semibold text-[#5C0012]">
+        Tanggal expired (opsional)
+        <input
+          className={fieldClassName}
+          type="date"
+          name="expiredAt"
+          defaultValue={product?.expiredAt ?? ""}
+        />
+        <span className="mt-1 block text-xs font-normal text-[#5C0012]/60">
+          Boleh dikosongkan jika produk tidak memiliki tanggal expired.
+        </span>
+      </label>
+
       <div className="grid gap-4 sm:grid-cols-2">
         <CurrencyInput
           key={`cost-${product?.id ?? "new"}`}
@@ -407,6 +476,7 @@ export function ProductManager({
   const [stockQuantities, setStockQuantities] = useState<
     Record<number, string>
   >({});
+  const jakartaToday = getJakartaToday();
   const [pendingProductId, setPendingProductId] = useState<number | null>(null);
 
   const selectedCategory =
@@ -768,7 +838,15 @@ export function ProductManager({
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div>
-                        <h3 className="text-lg font-bold">{product.name}</h3>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-lg font-bold">{product.name}</h3>
+                          {product.expiredAt ? (
+                            <ExpirationBadge
+                              expiredAt={product.expiredAt}
+                              today={jakartaToday}
+                            />
+                          ) : null}
+                        </div>
                         <p className="mt-1 text-sm text-[#5C0012]/65">
                           {product.categoryName ?? "Tanpa kategori"}
                           {product.sku ? ` · SKU ${product.sku}` : ""}

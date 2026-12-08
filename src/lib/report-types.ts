@@ -10,6 +10,14 @@ export type ReportFilters = {
 
 export type DashboardPeriod = "today" | "last7Days" | "thisMonth";
 
+export type ExpirationAlertItem = {
+  productId: number;
+  productName: string;
+  stock: number;
+  expiredAt: string;
+  daysUntilExpiration: number;
+};
+
 export type SalesReportRow = {
   id: number;
   shortCode: string;
@@ -40,6 +48,7 @@ export type ProductCapitalRow = {
   stock: number;
   costPrice: number;
   assetValue: number;
+  expiredAt: string | null;
 };
 
 export type StockAlertItem = {
@@ -48,6 +57,7 @@ export type StockAlertItem = {
   categoryName: string;
   stock: number;
   status: "low" | "out";
+  expiredAt: string | null;
 };
 
 export type StockSummary = {
@@ -62,6 +72,7 @@ export type ProfitabilityRow = {
   categoryId: number | null;
   categoryName: string;
   productName: string;
+  expiredAt: string | null;
   quantitySold: number;
   revenue: number;
   costOfGoodsSold: number;
@@ -80,6 +91,7 @@ export type ProductYearlyMatrixRow = {
   productName: string;
   categoryId: number | null;
   categoryName: string;
+  expiredAt: string | null;
   monthlyQuantities: number[]; // panjang 12 (Jan - Des) dalam pcs
   yearlyTotalQty: number;
 };
@@ -89,6 +101,7 @@ export type ProductChartOption = {
   productName: string;
   categoryId: number | null;
   categoryName: string;
+  expiredAt: string | null;
 };
 
 export type DashboardSalesSummary = {
@@ -102,6 +115,7 @@ export type DashboardSalesSummary = {
   peakHours: PeakHourItem[];
   capitalValuation: ProductCapitalRow[];
   stockSummary: StockSummary;
+  expirationAlerts: ExpirationAlertItem[];
   profitability: ProfitabilityRow[];
   availableYears: number[];
   selectedYear: number;

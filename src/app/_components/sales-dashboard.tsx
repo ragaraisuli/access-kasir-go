@@ -63,6 +63,13 @@ function formatRupiah(amount: number) {
   }).format(amount);
 }
 
+function formatExpirationDate(date: string) {
+  return new Intl.DateTimeFormat("id-ID", {
+    dateStyle: "medium",
+    timeZone: "Asia/Jakarta",
+  }).format(new Date(`${date}T12:00:00+07:00`));
+}
+
 function formatPeriod(period: DashboardSalesSummary["period"]) {
   return periods.find((option) => option.value === period)?.label ?? "";
 }
@@ -188,6 +195,12 @@ export function SalesDashboard({ initialSummary }: SalesDashboardProps) {
       summary.capitalValuation.reduce((acc, item) => acc + item.assetValue, 0),
     [summary.capitalValuation]
   );
+  const expiredProducts = summary.expirationAlerts.filter(
+    (product) => product.daysUntilExpiration < 0
+  );
+  const soonToExpireProducts = summary.expirationAlerts.filter(
+    (product) => product.daysUntilExpiration >= 0
+  );
 
   return (
     <div className="space-y-6 text-[#5C0012]">
@@ -292,6 +305,99 @@ export function SalesDashboard({ initialSummary }: SalesDashboardProps) {
             </p>
           </article>
         </div>
+      </section>
+
+      <section
+        aria-labelledby="expiration-alerts-heading"
+        className="rounded-3xl border border-[#5C0012]/10 bg-white p-5 shadow-sm"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 id="expiration-alerts-heading" className="text-lg font-bold">
+              Peringatan Expired
+            </h2>
+            <p className="mt-1 text-sm text-[#5C0012]/65">
+              Produk aktif yang sudah kedaluwarsa atau masa simpannya tersisa
+              7 hari atau kurang.
+            </p>
+          </div>
+          <span className="rounded-full bg-[#5C0012]/5 px-3 py-1 text-xs font-semibold text-[#5C0012]">
+            {summary.expirationAlerts.length} produk
+          </span>
+        </div>
+
+        {summary.expirationAlerts.length === 0 ? (
+          <p className="mt-4 text-sm text-[#5C0012]/65">
+            Tidak ada produk mendekati tanggal expired.
+          </p>
+        ) : (
+          <div className="mt-4 space-y-4">
+            {expiredProducts.length > 0 ? (
+              <div className="rounded-2xl bg-red-50/70 p-4">
+                <h3 className="text-sm font-bold text-red-800">
+                  Sudah Kedaluwarsa
+                </h3>
+                <ul className="mt-2 divide-y divide-red-200/70 text-sm">
+                  {expiredProducts.map((product) => (
+                    <li
+                      key={product.productId}
+                      className="flex items-center justify-between gap-3 py-2.5"
+                    >
+                      <div>
+                        <p className="font-semibold">{product.productName}</p>
+                        <p className="text-xs text-[#5C0012]/65">
+                          Stok tersisa: {formatRupiah(product.stock)}
+                        </p>
+                      </div>
+                      <time
+                        dateTime={product.expiredAt}
+                        className="shrink-0 text-right text-xs font-semibold text-red-800"
+                      >
+                        {formatExpirationDate(product.expiredAt)}
+                      </time>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
+            {soonToExpireProducts.length > 0 ? (
+              <div className="rounded-2xl bg-amber-50/80 p-4">
+                <h3 className="text-sm font-bold text-amber-800">
+                  Segera Kedaluwarsa (&lt;= 7 hari)
+                </h3>
+                <ul className="mt-2 divide-y divide-amber-200/70 text-sm">
+                  {soonToExpireProducts.map((product) => (
+                    <li
+                      key={product.productId}
+                      className="flex items-center justify-between gap-3 py-2.5"
+                    >
+                      <div>
+                        <p className="font-semibold">{product.productName}</p>
+                        <p className="text-xs text-[#5C0012]/65">
+                          Stok tersisa: {formatRupiah(product.stock)}
+                        </p>
+                      </div>
+                      <div className="shrink-0 text-right">
+                        <time
+                          dateTime={product.expiredAt}
+                          className="block text-xs text-[#5C0012]/65"
+                        >
+                          {formatExpirationDate(product.expiredAt)}
+                        </time>
+                        <span className="text-xs font-semibold text-amber-800">
+                          {product.daysUntilExpiration === 0
+                            ? "Hari ini"
+                            : `Sisa ${product.daysUntilExpiration} hari`}
+                        </span>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+          </div>
+        )}
       </section>
 
       <section aria-labelledby="payment-preference-heading">

@@ -22,6 +22,7 @@ const productFieldsSchema = z.object({
   costPrice: z.string().min(1, "Harga beli wajib diisi"),
   sellPrice: z.string().min(1, "Harga jual wajib diisi"),
   stock: z.string(),
+  expiredAt: z.union([z.iso.date(), z.literal(""), z.null()]).optional(),
 });
 
 const categorySchema = z.object({
@@ -63,6 +64,9 @@ function parseProductFields(formData: FormData, stockDefault = "") {
     stock: formData.has("stock")
       ? formText(formData, "stock")
       : stockDefault,
+    expiredAt: formData.has("expiredAt")
+      ? formData.get("expiredAt")
+      : undefined,
   });
 
   if (!parsed.success) {
@@ -115,6 +119,8 @@ function parseProductFields(formData: FormData, stockDefault = "") {
       costPrice,
       sellPrice,
       stock,
+      expiredAt:
+        parsed.data.expiredAt === "" ? null : parsed.data.expiredAt,
     },
   };
 }
@@ -212,6 +218,7 @@ export async function searchProducts(searchTerm: string): Promise<ProductListIte
       sellPrice: products.sellPrice,
       stock: products.stock,
       imageUrl: products.imageUrl,
+      expiredAt: products.expiredAt,
     })
     .from(products)
     .leftJoin(
@@ -371,6 +378,7 @@ export async function createProduct(
   try {
     await db.insert(products).values({
       ...parsed.data,
+      expiredAt: parsed.data.expiredAt ?? null,
       tenantId: session.tenantId,
       imageUrl,
     });
@@ -466,6 +474,9 @@ export async function updateProduct(
         categoryId: parsed.data.categoryId,
         costPrice: parsed.data.costPrice,
         sellPrice: parsed.data.sellPrice,
+        ...(parsed.data.expiredAt !== undefined
+          ? { expiredAt: parsed.data.expiredAt }
+          : {}),
         ...(newImageUrl ? { imageUrl: newImageUrl } : {}),
       })
       .where(

@@ -9,6 +9,7 @@ export type ProductListItem = {
   sellPrice: number;
   stock: number;
   imageUrl: string | null;
+  expiredAt: string | null;
 };
 
 export type ProductCategoryItem = {

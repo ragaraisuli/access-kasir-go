@@ -41,6 +41,7 @@ async function ProductsContent() {
         sellPrice: products.sellPrice,
         stock: products.stock,
         imageUrl: products.imageUrl,
+        expiredAt: products.expiredAt,
       })
       .from(products)
       .leftJoin(
