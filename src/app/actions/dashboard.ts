@@ -2,6 +2,7 @@
 
 import { z } from "zod";
 import { queryDashboardSalesSummary } from "@/lib/report-data";
+import type { DashboardSalesSummary } from "@/lib/report-types";
 import { requireOwnerSession } from "@/lib/session";
 
 const dashboardPeriodSchema = z.enum(["today", "last7Days", "thisMonth"]);
@@ -9,7 +10,7 @@ const dashboardPeriodSchema = z.enum(["today", "last7Days", "thisMonth"]);
 export type DashboardSummaryResult =
   | {
       success: true;
-      data: Awaited<ReturnType<typeof queryDashboardSalesSummary>>;
+      data: DashboardSalesSummary;
     }
   | { success: false; message: string };
 

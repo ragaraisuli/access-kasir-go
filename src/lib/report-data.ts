@@ -13,9 +13,11 @@ import {
 } from "drizzle-orm";
 import { db } from "@/db";
 import {
+  categories,
   debts,
   members,
   pointLedgers,
+  products,
   promos,
   transactionItems,
   transactions,
@@ -23,13 +25,34 @@ import {
 import type {
   DashboardPeriod,
   DashboardSalesSummary,
+  MonthlyTrendRow,
+  PeakHourItem,
+  ProductCapitalRow,
+  ProductChartOption,
+  ProfitabilityRow,
   ReportFilters,
   ReportPaymentMethod,
   SalesReportData,
+  StockAlertItem,
   TransactionReceipt,
 } from "@/lib/report-types";
 
 const PAGE_SIZE = 50;
+
+const MONTH_LABELS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "Mei",
+  "Jun",
+  "Jul",
+  "Agu",
+  "Sep",
+  "Okt",
+  "Nov",
+  "Des",
+];
 
 function nextCalendarDate(date: string) {
   const [year, month, day] = date.split("-").map(Number);
@@ -51,6 +74,25 @@ function getJakartaDate(date: Date) {
   }).formatToParts(date);
   const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
   return `${values.year}-${values.month}-${values.day}`;
+}
+
+function getJakartaHourAndMonthYear(date: Date) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    hour12: false,
+  }).formatToParts(date);
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  const rawHour = Number(values.hour ?? 0);
+  const hour = rawHour === 24 ? 0 : rawHour;
+  return {
+    year: Number(values.year),
+    month: Number(values.month),
+    hour,
+  };
 }
 
 export function getDefaultReportFilters(): ReportFilters {
@@ -107,6 +149,15 @@ function makeEmptyPaymentMethods() {
     transfer: { transactionCount: 0, totalAmount: 0 },
     debt: { transactionCount: 0, totalAmount: 0 },
   };
+}
+
+function makeEmptyMonthlyTrend(): MonthlyTrendRow[] {
+  return MONTH_LABELS.map((monthLabel, index) => ({
+    month: index + 1,
+    monthLabel,
+    totalAmount: 0,
+    transactionCount: 0,
+  }));
 }
 
 export async function querySalesReport(
@@ -171,32 +222,138 @@ export async function queryDashboardSalesSummary(
   period: DashboardPeriod
 ): Promise<DashboardSalesSummary> {
   const today = getJakartaDate(new Date());
+  const currentYear = Number(today.slice(0, 4));
   const fromDate =
     period === "today"
       ? today
       : period === "last7Days"
         ? shiftJakartaDate(today, -6)
         : `${today.slice(0, 7)}-01`;
-  const groupedSummary = await db
-    .select({
-      paymentMethod: transactions.paymentMethod,
-      transactionCount: count(),
-      totalAmount: sum(transactions.totalAmount),
-    })
-    .from(transactions)
-    .where(
-      and(
-        eq(transactions.tenantId, tenantId),
-        gte(transactions.createdAt, jakartaDateBoundary(fromDate)),
-        lt(
-          transactions.createdAt,
-          jakartaDateBoundary(nextCalendarDate(today))
+  const rangeStart = jakartaDateBoundary(fromDate);
+  const rangeEnd = jakartaDateBoundary(nextCalendarDate(today));
+
+  const [
+    groupedSummary,
+    periodTransactions,
+    allTenantTransactions,
+    periodSoldItems,
+    allSoldItems,
+    activeProducts,
+    openDebts,
+  ] = await Promise.all([
+    db
+      .select({
+        paymentMethod: transactions.paymentMethod,
+        transactionCount: count(),
+        totalAmount: sum(transactions.totalAmount),
+      })
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.tenantId, tenantId),
+          gte(transactions.createdAt, rangeStart),
+          lt(transactions.createdAt, rangeEnd)
         )
       )
-    )
-    .groupBy(transactions.paymentMethod);
-  const paymentMethods = makeEmptyPaymentMethods();
+      .groupBy(transactions.paymentMethod),
+    db
+      .select({
+        id: transactions.id,
+        createdAt: transactions.createdAt,
+        subtotal: transactions.subtotal,
+        totalAmount: transactions.totalAmount,
+      })
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.tenantId, tenantId),
+          gte(transactions.createdAt, rangeStart),
+          lt(transactions.createdAt, rangeEnd)
+        )
+      ),
+    db
+      .select({
+        id: transactions.id,
+        createdAt: transactions.createdAt,
+        totalAmount: transactions.totalAmount,
+      })
+      .from(transactions)
+      .where(eq(transactions.tenantId, tenantId)),
+    db
+      .select({
+        productId: transactionItems.productId,
+        productName: transactionItems.productName,
+        quantity: transactionItems.qty,
+        unitPrice: transactionItems.unitPrice,
+        costPrice: transactionItems.costPrice,
+      })
+      .from(transactionItems)
+      .innerJoin(
+        transactions,
+        and(
+          eq(transactionItems.transactionId, transactions.id),
+          eq(transactions.tenantId, tenantId)
+        )
+      )
+      .where(
+        and(
+          eq(transactionItems.tenantId, tenantId),
+          gte(transactions.createdAt, rangeStart),
+          lt(transactions.createdAt, rangeEnd)
+        )
+      ),
+    db
+      .select({
+        productId: transactionItems.productId,
+        productName: transactionItems.productName,
+        quantity: transactionItems.qty,
+        unitPrice: transactionItems.unitPrice,
+        createdAt: transactions.createdAt,
+      })
+      .from(transactionItems)
+      .innerJoin(
+        transactions,
+        and(
+          eq(transactionItems.transactionId, transactions.id),
+          eq(transactions.tenantId, tenantId)
+        )
+      )
+      .where(eq(transactionItems.tenantId, tenantId)),
+    db
+      .select({
+        id: products.id,
+        name: products.name,
+        categoryId: products.categoryId,
+        categoryName: categories.name,
+        stock: products.stock,
+        costPrice: products.costPrice,
+      })
+      .from(products)
+      .leftJoin(
+        categories,
+        and(
+          eq(categories.id, products.categoryId),
+          eq(categories.tenantId, tenantId)
+        )
+      )
+      .where(and(eq(products.tenantId, tenantId), eq(products.isActive, true))),
+    db
+      .select({
+        totalDebt: debts.totalDebt,
+        paidAmount: debts.paidAmount,
+        remainingAmount: debts.remainingAmount,
+      })
+      .from(debts)
+      .where(
+        and(
+          eq(debts.tenantId, tenantId),
+          eq(debts.isActive, true),
+          eq(debts.status, "unpaid")
+        )
+      ),
+  ]);
 
+  const paymentMethods = makeEmptyPaymentMethods();
   for (const methodSummary of groupedSummary) {
     const method = methodSummary.paymentMethod as ReportPaymentMethod;
     paymentMethods[method] = {
@@ -205,17 +362,232 @@ export async function queryDashboardSalesSummary(
     };
   }
 
+  const transactionCount = Object.values(paymentMethods).reduce(
+    (acc, method) => acc + method.transactionCount,
+    0
+  );
+  const totalRevenue = periodTransactions.reduce(
+    (acc, tx) => acc + safeAggregateNumber(tx.subtotal),
+    0
+  );
+  const netRevenue = Object.values(paymentMethods).reduce(
+    (acc, method) => acc + method.totalAmount,
+    0
+  );
+  const unpaidDebtTotal = openDebts.reduce((acc, debt) => {
+    const remaining =
+      safeAggregateNumber(debt.remainingAmount) ||
+      Math.max(
+        0,
+        safeAggregateNumber(debt.totalDebt) - safeAggregateNumber(debt.paidAmount)
+      );
+    return acc + remaining;
+  }, 0);
+
+  const hourBuckets = Array.from({ length: 24 }, (_, hour) => ({
+    hour,
+    label: `${String(hour).padStart(2, "0")}:00`,
+    transactionCount: 0,
+    totalAmount: 0,
+  }));
+  for (const tx of periodTransactions) {
+    const { hour } = getJakartaHourAndMonthYear(tx.createdAt);
+    hourBuckets[hour].transactionCount += 1;
+    hourBuckets[hour].totalAmount += safeAggregateNumber(tx.totalAmount);
+  }
+  const peakHours: PeakHourItem[] = hourBuckets;
+
+  const productMetaMap = new Map(
+    activeProducts.map((product) => [
+      product.id,
+      {
+        categoryId: product.categoryId,
+        categoryName: product.categoryName ?? "Tanpa kategori",
+        productName: product.name,
+      },
+    ])
+  );
+
+  let safeCount = 0;
+  let lowCount = 0;
+  let outCount = 0;
+  const alerts: StockAlertItem[] = [];
+  const capitalValuation: ProductCapitalRow[] = [];
+
+  for (const product of activeProducts) {
+    const stock = safeAggregateNumber(product.stock);
+    const costPrice = safeAggregateNumber(product.costPrice);
+    const categoryName = product.categoryName ?? "Tanpa kategori";
+
+    capitalValuation.push({
+      productId: product.id,
+      productName: product.name,
+      categoryName,
+      stock,
+      costPrice,
+      assetValue: stock * costPrice,
+    });
+
+    if (stock === 0) {
+      outCount += 1;
+      alerts.push({
+        productId: product.id,
+        productName: product.name,
+        categoryName,
+        stock,
+        status: "out",
+      });
+    } else if (stock <= 5) {
+      lowCount += 1;
+      alerts.push({
+        productId: product.id,
+        productName: product.name,
+        categoryName,
+        stock,
+        status: "low",
+      });
+    } else {
+      safeCount += 1;
+    }
+  }
+
+  capitalValuation.sort((a, b) => b.assetValue - a.assetValue);
+  alerts.sort(
+    (a, b) =>
+      a.stock - b.stock || a.productName.localeCompare(b.productName, "id-ID")
+  );
+
+  const profitMap = new Map<number, ProfitabilityRow>();
+  for (const item of periodSoldItems) {
+    const quantitySold = safeAggregateNumber(item.quantity);
+    const revenue = safeAggregateNumber(item.unitPrice) * quantitySold;
+    const costOfGoodsSold = safeAggregateNumber(item.costPrice) * quantitySold;
+    const grossProfit = revenue - costOfGoodsSold;
+    const meta = productMetaMap.get(item.productId);
+
+    const existing = profitMap.get(item.productId);
+    if (existing) {
+      existing.quantitySold += quantitySold;
+      existing.revenue += revenue;
+      existing.costOfGoodsSold += costOfGoodsSold;
+      existing.grossProfit += grossProfit;
+    } else {
+      profitMap.set(item.productId, {
+        productId: item.productId,
+        categoryId: meta?.categoryId ?? null,
+        categoryName: meta?.categoryName ?? "Tanpa kategori",
+        productName: meta?.productName ?? item.productName,
+        quantitySold,
+        revenue,
+        costOfGoodsSold,
+        grossProfit,
+      });
+    }
+  }
+  const profitability = Array.from(profitMap.values()).sort(
+    (a, b) => b.grossProfit - a.grossProfit
+  );
+
+  const yearsSet = new Set<number>([currentYear]);
+  const yearMonthlyMap = new Map<number, MonthlyTrendRow[]>();
+  const getYearTrend = (year: number) => {
+    yearsSet.add(year);
+    let list = yearMonthlyMap.get(year);
+    if (!list) {
+      list = makeEmptyMonthlyTrend();
+      yearMonthlyMap.set(year, list);
+    }
+    return list;
+  };
+
+  for (const tx of allTenantTransactions) {
+    const { year, month } = getJakartaHourAndMonthYear(tx.createdAt);
+    const trend = getYearTrend(year);
+    trend[month - 1].totalAmount += safeAggregateNumber(tx.totalAmount);
+    trend[month - 1].transactionCount += 1;
+  }
+
+  const productOptionsMap = new Map<number, ProductChartOption>();
+  for (const product of activeProducts) {
+    productOptionsMap.set(product.id, {
+      productId: product.id,
+      productName: product.name,
+      categoryId: product.categoryId,
+      categoryName: product.categoryName ?? "Tanpa kategori",
+    });
+  }
+
+  const productYearSeriesMap = new Map<string, MonthlyTrendRow[]>();
+  const getProductYearSeries = (year: number, productId: number) => {
+    const key = `${year}:${productId}`;
+    let series = productYearSeriesMap.get(key);
+    if (!series) {
+      series = makeEmptyMonthlyTrend();
+      productYearSeriesMap.set(key, series);
+    }
+    return series;
+  };
+
+  for (const soldItem of allSoldItems) {
+    const { year, month } = getJakartaHourAndMonthYear(soldItem.createdAt);
+    yearsSet.add(year);
+    const quantity = safeAggregateNumber(soldItem.quantity);
+    const amount = safeAggregateNumber(soldItem.unitPrice) * quantity;
+
+    if (!productOptionsMap.has(soldItem.productId)) {
+      const meta = productMetaMap.get(soldItem.productId);
+      productOptionsMap.set(soldItem.productId, {
+        productId: soldItem.productId,
+        productName: meta?.productName ?? soldItem.productName,
+        categoryId: meta?.categoryId ?? null,
+        categoryName: meta?.categoryName ?? "Tanpa kategori",
+      });
+    }
+
+    const series = getProductYearSeries(year, soldItem.productId);
+    series[month - 1].totalAmount += amount;
+    series[month - 1].transactionCount += quantity;
+  }
+
+  const availableYears = Array.from(yearsSet).sort((a, b) => b - a);
+  const selectedYear = availableYears.includes(currentYear)
+    ? currentYear
+    : availableYears[0];
+  const monthlyTrend = getYearTrend(selectedYear);
+
+  const productOptions = Array.from(productOptionsMap.values()).sort((a, b) =>
+    a.productName.localeCompare(b.productName, "id-ID")
+  );
+  const productMonthlySeries: Record<string, MonthlyTrendRow[]> = {};
+  for (const option of productOptions) {
+    productMonthlySeries[String(option.productId)] = getProductYearSeries(
+      selectedYear,
+      option.productId
+    );
+  }
+
   return {
     period,
-    transactionCount: Object.values(paymentMethods).reduce(
-      (total, method) => total + method.transactionCount,
-      0
-    ),
-    totalRevenue: Object.values(paymentMethods).reduce(
-      (total, method) => total + method.totalAmount,
-      0
-    ),
+    transactionCount,
+    totalRevenue,
+    netRevenue,
+    unpaidDebtTotal,
+    productCount: activeProducts.length,
     paymentMethods,
+    peakHours,
+    capitalValuation,
+    stockSummary: {
+      safeCount,
+      lowCount,
+      outCount,
+      alerts,
+    },
+    profitability,
+    monthlyTrend,
+    availableYears,
+    selectedYear,
+    productOptions,
+    productMonthlySeries,
   };
 }
 
@@ -277,20 +649,20 @@ export async function queryTransactionReceipt(
 
   const [items, pointEntries] = await Promise.all([
     db
-    .select({
-      id: transactionItems.id,
-      productName: transactionItems.productName,
-      quantity: transactionItems.qty,
-      unitPrice: transactionItems.unitPrice,
-    })
-    .from(transactionItems)
-    .where(
-      and(
-        eq(transactionItems.tenantId, tenantId),
-        eq(transactionItems.transactionId, transaction.id)
+      .select({
+        id: transactionItems.id,
+        productName: transactionItems.productName,
+        quantity: transactionItems.qty,
+        unitPrice: transactionItems.unitPrice,
+      })
+      .from(transactionItems)
+      .where(
+        and(
+          eq(transactionItems.tenantId, tenantId),
+          eq(transactionItems.transactionId, transaction.id)
+        )
       )
-    )
-    .orderBy(transactionItems.id),
+      .orderBy(transactionItems.id),
     db
       .select({ pointsDelta: pointLedgers.pointsDelta })
       .from(pointLedgers)

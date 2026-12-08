@@ -117,9 +117,6 @@ function ReceiptDialog({
   onClose: () => void;
 }) {
   const createdAt = new Date(receipt.createdAt);
-  const [copyToPrint, setCopyToPrint] = useState<"customer" | "store">(
-    "customer"
-  );
   const [printStage, setPrintStage] = useState<
     "ready" | "customer-printed" | "store-printed"
   >("ready");
@@ -136,7 +133,6 @@ function ReceiptDialog({
       : null;
 
   function printCopy(copy: "customer" | "store") {
-    setCopyToPrint(copy);
     setPrinting(true);
     setPrintError(false);
 

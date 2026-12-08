@@ -26,11 +26,79 @@ export type PaymentMethodSummary = {
   totalAmount: number;
 };
 
+export type PeakHourItem = {
+  hour: number;
+  label: string;
+  transactionCount: number;
+  totalAmount: number;
+};
+
+export type ProductCapitalRow = {
+  productId: number;
+  productName: string;
+  categoryName: string;
+  stock: number;
+  costPrice: number;
+  assetValue: number;
+};
+
+export type StockAlertItem = {
+  productId: number;
+  productName: string;
+  categoryName: string;
+  stock: number;
+  status: "low" | "out";
+};
+
+export type StockSummary = {
+  safeCount: number;
+  lowCount: number;
+  outCount: number;
+  alerts: StockAlertItem[];
+};
+
+export type ProfitabilityRow = {
+  productId: number;
+  categoryId: number | null;
+  categoryName: string;
+  productName: string;
+  quantitySold: number;
+  revenue: number;
+  costOfGoodsSold: number;
+  grossProfit: number;
+};
+
+export type MonthlyTrendRow = {
+  month: number;
+  monthLabel: string;
+  totalAmount: number;
+  transactionCount: number;
+};
+
+export type ProductChartOption = {
+  productId: number;
+  productName: string;
+  categoryId: number | null;
+  categoryName: string;
+};
+
 export type DashboardSalesSummary = {
   period: DashboardPeriod;
   transactionCount: number;
   totalRevenue: number;
+  netRevenue: number;
+  unpaidDebtTotal: number;
+  productCount: number;
   paymentMethods: Record<ReportPaymentMethod, PaymentMethodSummary>;
+  peakHours: PeakHourItem[];
+  capitalValuation: ProductCapitalRow[];
+  stockSummary: StockSummary;
+  profitability: ProfitabilityRow[];
+  monthlyTrend: MonthlyTrendRow[];
+  availableYears: number[];
+  selectedYear: number;
+  productOptions: ProductChartOption[];
+  productMonthlySeries: Record<string, MonthlyTrendRow[]>;
 };
 
 export type SalesReportData = {
