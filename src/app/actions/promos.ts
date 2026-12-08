@@ -56,6 +56,15 @@ function isUniqueViolation(error: unknown) {
   );
 }
 
+function isForeignKeyViolation(error: unknown) {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === "23503"
+  );
+}
+
 async function validateTargetProduct(
   tenantId: number,
   targetProductId: number | null
@@ -104,7 +113,10 @@ export async function createPromo(
       parsed.data.targetProductId
     ))
   ) {
-    return { success: false, message: "Produk target tidak aktif atau tidak ditemukan." };
+    return {
+      success: false,
+      message: "Produk target tidak aktif atau tidak ditemukan.",
+    };
   }
 
   try {
@@ -115,7 +127,10 @@ export async function createPromo(
     });
   } catch (error) {
     if (isUniqueViolation(error)) {
-      return { success: false, message: "Kode promo sudah digunakan di toko ini." };
+      return {
+        success: false,
+        message: "Kode promo sudah digunakan di toko ini.",
+      };
     }
     throw error;
   }
@@ -149,7 +164,10 @@ export async function updatePromo(
       parsed.data.targetProductId
     ))
   ) {
-    return { success: false, message: "Produk target tidak aktif atau tidak ditemukan." };
+    return {
+      success: false,
+      message: "Produk target tidak aktif atau tidak ditemukan.",
+    };
   }
 
   try {
@@ -169,7 +187,10 @@ export async function updatePromo(
     }
   } catch (error) {
     if (isUniqueViolation(error)) {
-      return { success: false, message: "Kode promo sudah digunakan di toko ini." };
+      return {
+        success: false,
+        message: "Kode promo sudah digunakan di toko ini.",
+      };
     }
     throw error;
   }
@@ -217,5 +238,46 @@ export async function setPromoActive(
     message: `Promo berhasil ${
       parsed.data.isActive ? "diaktifkan" : "dinonaktifkan"
     }.`,
+  };
+}
+
+export async function deletePromo(id: unknown): Promise<PromoActionResult> {
+  const session = await requireOwnerSession();
+  const parsedId = z.number().int().positive().safeParse(id);
+
+  if (!parsedId.success) {
+    return { success: false, message: "Promo tidak valid." };
+  }
+
+  try {
+    const [deleted] = await db
+      .delete(promos)
+      .where(
+        and(
+          eq(promos.id, parsedId.data),
+          eq(promos.tenantId, session.tenantId)
+        )
+      )
+      .returning({ id: promos.id, name: promos.name });
+
+    if (!deleted) {
+      return { success: false, message: "Promo tidak ditemukan." };
+    }
+  } catch (error) {
+    if (isForeignKeyViolation(error)) {
+      return {
+        success: false,
+        message:
+          "Promo sudah pernah dipakai pada transaksi sehingga tidak dapat dihapus. Silakan nonaktifkan promo saja.",
+      };
+    }
+    throw error;
+  }
+
+  revalidatePath("/promos");
+  revalidatePath("/pos");
+  return {
+    success: true,
+    message: "Promo berhasil dihapus dari daftar.",
   };
 }

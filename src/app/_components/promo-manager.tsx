@@ -4,13 +4,12 @@ import { useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import {
   createPromo,
+  deletePromo,
   getPromoList,
   setPromoActive,
   updatePromo,
 } from "@/app/actions/promos";
-import type {
-  PromoActionResult,
-} from "@/app/actions/promos";
+import type { PromoActionResult } from "@/app/actions/promos";
 import type {
   PromoDiscountType,
   PromoInput,
@@ -29,11 +28,26 @@ type Feedback = {
   message: string;
 };
 
+type SelectablePaymentMethod = Exclude<PromoPaymentMethod, "all">;
+
+const selectablePaymentMethods: {
+  value: SelectablePaymentMethod;
+  label: string;
+}[] = [
+  { value: "cash", label: "Tunai" },
+  { value: "qris", label: "QRIS" },
+  { value: "transfer", label: "Transfer / Debit" },
+  { value: "debt", label: "Utang" },
+];
+
 const fieldClassName =
   "mt-2 min-h-12 w-full rounded-xl border border-[#5C0012]/20 bg-white px-4 py-3 text-base text-[#5C0012] outline-none placeholder:text-[#5C0012]/40 focus:border-[#5C0012] focus:ring-2 focus:ring-[#5C0012]/15";
 
 const buttonClassName =
   "inline-flex min-h-11 items-center justify-center rounded-xl border border-[#5C0012]/20 bg-white px-4 py-2 text-sm font-semibold text-[#5C0012] transition-colors hover:bg-[#5C0012]/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5C0012] disabled:cursor-not-allowed disabled:opacity-60";
+
+const dangerButtonClassName =
+  "inline-flex min-h-11 items-center justify-center rounded-xl border border-red-200 bg-white px-4 py-2 text-sm font-semibold text-red-800 transition-colors hover:bg-red-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700 disabled:cursor-not-allowed disabled:opacity-60";
 
 const primaryButtonClassName =
   "inline-flex min-h-12 items-center justify-center rounded-xl bg-[#5C0012] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#720018] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5C0012] disabled:cursor-not-allowed disabled:opacity-60";
@@ -45,6 +59,27 @@ const paymentMethodLabels: Record<PromoPaymentMethod, string> = {
   transfer: "Transfer / Debit",
   debt: "Utang",
 };
+
+function getInitialCheckedMethods(
+  method: PromoPaymentMethod
+): SelectablePaymentMethod[] {
+  if (method === "all") {
+    return ["cash", "qris", "transfer", "debt"];
+  }
+  return [method];
+}
+
+function resolvePaymentMethodEnum(
+  selected: SelectablePaymentMethod[]
+): PromoPaymentMethod {
+  if (selected.length === selectablePaymentMethods.length) {
+    return "all";
+  }
+  if (selected.length === 1) {
+    return selected[0];
+  }
+  return "all";
+}
 
 function formatRupiah(amount: number) {
   return new Intl.NumberFormat("id-ID", {
@@ -98,16 +133,35 @@ function PromoEditor({
       ? String(initialPromo.targetProductId)
       : ""
   );
-  const [paymentMethod, setPaymentMethod] = useState<PromoPaymentMethod>(
-    initialPromo?.paymentMethod ?? "all"
+  const [selectedMethods, setSelectedMethods] = useState<
+    SelectablePaymentMethod[]
+  >(() =>
+    getInitialCheckedMethods(initialPromo?.paymentMethod ?? "all")
   );
   const [code, setCode] = useState(initialPromo?.code ?? "");
   const [pending, setPending] = useState(false);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
 
+  function togglePaymentMethod(method: SelectablePaymentMethod) {
+    setSelectedMethods((current) => {
+      if (current.includes(method)) {
+        return current.filter((item) => item !== method);
+      }
+      return [...current, method];
+    });
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending) {
+      return;
+    }
+
+    if (selectedMethods.length === 0) {
+      setFeedback({
+        kind: "error",
+        message: "Pilih minimal satu metode pembayaran pada checklist.",
+      });
       return;
     }
 
@@ -137,6 +191,8 @@ function PromoEditor({
       return;
     }
 
+    const resolvedMethod = resolvePaymentMethodEnum(selectedMethods);
+
     setPending(true);
     setFeedback(null);
     try {
@@ -146,7 +202,7 @@ function PromoEditor({
           discountType,
           discountValue: value,
           targetProductId: parsedProductId,
-          paymentMethod,
+          paymentMethod: resolvedMethod,
           code: code.trim() || null,
         },
         initialPromo?.id ?? null
@@ -245,31 +301,31 @@ function PromoEditor({
       </label>
 
       <div className="grid gap-4 sm:grid-cols-2">
-        <label className="block text-sm font-semibold">
-          Metode pembayaran
-          <select
-            className={fieldClassName}
-            value={paymentMethod}
-            onChange={(event) => {
-              const value = event.currentTarget.value;
-              if (
-                value === "all" ||
-                value === "cash" ||
-                value === "qris" ||
-                value === "transfer" ||
-                value === "debt"
-              ) {
-                setPaymentMethod(value);
-              }
-            }}
-          >
-            <option value="all">Semua metode</option>
-            <option value="cash">Tunai</option>
-            <option value="qris">QRIS</option>
-            <option value="transfer">Transfer / Debit</option>
-            <option value="debt">Utang</option>
-          </select>
-        </label>
+        <fieldset className="block text-sm font-semibold">
+          <legend className="text-sm font-semibold text-[#5C0012]">
+            Metode pembayaran
+          </legend>
+          <div className="mt-2 grid grid-cols-2 gap-2 rounded-xl border border-[#5C0012]/20 bg-white p-3">
+            {selectablePaymentMethods.map((item) => {
+              const checked = selectedMethods.includes(item.value);
+              return (
+                <label
+                  key={item.value}
+                  className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm font-medium text-[#5C0012] hover:bg-[#F5F2ED]"
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={pending}
+                    onChange={() => togglePaymentMethod(item.value)}
+                    className="h-4 w-4 rounded border-[#5C0012]/30 text-[#5C0012] focus:ring-[#5C0012]"
+                  />
+                  <span>{item.label}</span>
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
         <label className="block text-sm font-semibold">
           Kode promo (opsional)
           <input
@@ -292,7 +348,11 @@ function PromoEditor({
           type="submit"
           disabled={pending}
         >
-          {pending ? "Menyimpan..." : initialPromo ? "Simpan perubahan" : "Tambah promo"}
+          {pending
+            ? "Menyimpan..."
+            : initialPromo
+              ? "Simpan perubahan"
+              : "Tambah promo"}
         </button>
         {onCancel ? (
           <button
@@ -312,6 +372,8 @@ function PromoEditor({
 export function PromoManager({ initialPromos, products }: PromoManagerProps) {
   const [promos, setPromos] = useState(initialPromos);
   const [search, setSearch] = useState("");
+  const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [createFormKey, setCreateFormKey] = useState(0);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [editingPromoId, setEditingPromoId] = useState<number | null>(null);
   const [pendingPromoId, setPendingPromoId] = useState<number | null>(null);
@@ -340,7 +402,12 @@ export function PromoManager({ initialPromos, products }: PromoManagerProps) {
     });
 
     if (result.success) {
-      setEditingPromoId(null);
+      if (promoId === null) {
+        setCreateFormKey((key) => key + 1);
+        setIsCreateOpen(false);
+      } else {
+        setEditingPromoId(null);
+      }
       try {
         const refreshed = await getPromoList();
         if (refreshed.success) {
@@ -348,13 +415,15 @@ export function PromoManager({ initialPromos, products }: PromoManagerProps) {
         } else {
           setFeedback({
             kind: "error",
-            message: "Promo tersimpan, tetapi daftar gagal dimuat ulang. Muat ulang halaman.",
+            message:
+              "Promo tersimpan, tetapi daftar gagal dimuat ulang. Muat ulang halaman.",
           });
         }
       } catch {
         setFeedback({
           kind: "error",
-          message: "Promo tersimpan, tetapi daftar gagal dimuat ulang. Muat ulang halaman.",
+          message:
+            "Promo tersimpan, tetapi daftar gagal dimuat ulang. Muat ulang halaman.",
         });
       }
     }
@@ -382,20 +451,72 @@ export function PromoManager({ initialPromos, products }: PromoManagerProps) {
           } else {
             setFeedback({
               kind: "error",
-              message: "Status promo tersimpan, tetapi daftar gagal dimuat ulang. Muat ulang halaman.",
+              message:
+                "Status promo tersimpan, tetapi daftar gagal dimuat ulang. Muat ulang halaman.",
             });
           }
         } catch {
           setFeedback({
             kind: "error",
-            message: "Status promo tersimpan, tetapi daftar gagal dimuat ulang. Muat ulang halaman.",
+            message:
+              "Status promo tersimpan, tetapi daftar gagal dimuat ulang. Muat ulang halaman.",
           });
         }
       }
     } catch {
       setFeedback({
         kind: "error",
-        message: "Status promo belum dapat dikonfirmasi. Muat ulang halaman untuk memastikan.",
+        message:
+          "Status promo belum dapat dikonfirmasi. Muat ulang halaman untuk memastikan.",
+      });
+    } finally {
+      setPendingPromoId(null);
+    }
+  }
+
+  async function handleDelete(promo: PromoListItem) {
+    if (
+      pendingPromoId !== null ||
+      !window.confirm(`Hapus promo "${promo.name}" dari daftar?`)
+    ) {
+      return;
+    }
+
+    setPendingPromoId(promo.id);
+    setFeedback(null);
+    try {
+      const result = await deletePromo(promo.id);
+      setFeedback({
+        kind: result.success ? "success" : "error",
+        message: result.message,
+      });
+      if (result.success) {
+        if (editingPromoId === promo.id) {
+          setEditingPromoId(null);
+        }
+        try {
+          const refreshed = await getPromoList();
+          if (refreshed.success) {
+            setPromos(refreshed.data.promos);
+          } else {
+            setFeedback({
+              kind: "error",
+              message:
+                "Promo terhapus, tetapi daftar gagal dimuat ulang. Muat ulang halaman.",
+            });
+          }
+        } catch {
+          setFeedback({
+            kind: "error",
+            message:
+              "Promo terhapus, tetapi daftar gagal dimuat ulang. Muat ulang halaman.",
+          });
+        }
+      }
+    } catch {
+      setFeedback({
+        kind: "error",
+        message: "Promo belum dapat dihapus. Silakan coba lagi.",
       });
     } finally {
       setPendingPromoId(null);
@@ -411,20 +532,39 @@ export function PromoManager({ initialPromos, products }: PromoManagerProps) {
         <h1 className="mt-1 text-2xl font-bold sm:text-3xl">
           Diskon & Promo
         </h1>
-        <p className="mt-2 text-sm leading-6 text-[#5C0012]/70">
-          Promo aktif divalidasi kembali oleh server saat checkout.
-        </p>
       </header>
 
       <FeedbackMessage feedback={feedback} />
 
       <section className="rounded-3xl border border-[#5C0012]/10 bg-white p-5 shadow-sm sm:p-7">
-        <h2 className="mb-4 text-lg font-bold">Tambah promo</h2>
-        <PromoEditor
-          initialPromo={null}
-          products={products}
-          onSave={savePromo}
-        />
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold">Tambah promo</h2>
+            <p className="mt-1 text-xs text-[#5C0012]/65">
+              Klik tombol untuk membuka form pembuatan promo baru.
+            </p>
+          </div>
+          <button
+            type="button"
+            aria-expanded={isCreateOpen}
+            onClick={() => setIsCreateOpen((open) => !open)}
+            className={isCreateOpen ? buttonClassName : primaryButtonClassName}
+          >
+            {isCreateOpen ? "Tutup form" : "Tambah promo"}
+          </button>
+        </div>
+
+        {isCreateOpen ? (
+          <div className="mt-5 border-t border-[#5C0012]/10 pt-5">
+            <PromoEditor
+              key={createFormKey}
+              initialPromo={null}
+              products={products}
+              onCancel={() => setIsCreateOpen(false)}
+              onSave={savePromo}
+            />
+          </div>
+        ) : null}
       </section>
 
       <section className="rounded-3xl border border-[#5C0012]/10 bg-white p-5 shadow-sm sm:p-7">
@@ -506,6 +646,7 @@ export function PromoManager({ initialPromos, products }: PromoManagerProps) {
                         type="button"
                         className={buttonClassName}
                         onClick={() => setEditingPromoId(promo.id)}
+                        disabled={pendingPromoId !== null}
                       >
                         Ubah
                       </button>
@@ -520,6 +661,14 @@ export function PromoManager({ initialPromos, products }: PromoManagerProps) {
                           : promo.isActive
                             ? "Nonaktifkan"
                             : "Aktifkan"}
+                      </button>
+                      <button
+                        type="button"
+                        className={dangerButtonClassName}
+                        onClick={() => void handleDelete(promo)}
+                        disabled={pendingPromoId !== null}
+                      >
+                        {pendingPromoId === promo.id ? "Menghapus..." : "Hapus"}
                       </button>
                     </div>
                   </div>
