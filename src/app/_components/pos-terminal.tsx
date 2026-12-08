@@ -364,7 +364,12 @@ export function PosTerminal({
   const [memberOptions, setMemberOptions] = useState<PosMember[]>([]);
   const [selectedMember, setSelectedMember] = useState<PosMember | null>(null);
   const [memberLookupPending, setMemberLookupPending] = useState(false);
-  const [pointsToRedeem, setPointsToRedeem] = useState(0);
+  const [pointsInput, setPointsInput] = useState("");
+  const pointsToRedeem = useMemo(() => {
+  const digits = pointsInput.replace(/\D/g, "");
+  const parsed = Number(digits || 0);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
+}, [pointsInput]);
   const [checkoutPricingState, setCheckoutPricingState] = useState<{
     request: CheckoutPricingRequest;
     revision: number;
@@ -695,7 +700,7 @@ export function PosTerminal({
       setSelectedMember(null);
       setMemberSearch("");
       setMemberOptions([]);
-      setPointsToRedeem(0);
+      setPointsInput("");
       setCheckoutPricingState(null);
       setCashReceived(0);
       setDebtCustomerName("");
@@ -810,7 +815,7 @@ export function PosTerminal({
                 onClick={() => {
                   setSelectedMember(null);
                   setMemberOptions([]);
-                  setPointsToRedeem(0);
+                  setPointsInput("");
                   setMessage(null);
                 }}
                 className="min-h-10 rounded-lg border border-[#5C0012]/15 bg-white px-3 text-sm font-semibold"
@@ -855,7 +860,7 @@ export function PosTerminal({
                               setSelectedMember(member);
                               setMemberOptions([]);
                               setMemberSearch(member.name);
-                              setPointsToRedeem(0);
+                              setPointsInput("");
                               setMessage(null);
                             }}
                           >
@@ -880,34 +885,36 @@ export function PosTerminal({
           )}
 
           {selectedMember ? (
-            <label className="block text-sm font-semibold">
-              Poin yang ditukar
-              <input
-                className={`${fieldClassName} mt-2`}
-                type="number"
-                inputMode="numeric"
-                min={0}
-                max={
-                  checkoutPricing?.availablePoints ?? selectedMember.totalPoints
-                }
-                step={1}
-                value={pointsToRedeem}
-                disabled={paymentMethod === "debt" || pending}
-                onChange={(event) => {
-                  const value = Number(event.currentTarget.value);
-                  setPointsToRedeem(
-                    Number.isSafeInteger(value) && value >= 0 ? value : 0
-                  );
-                  setMessage(null);
-                }}
-              />
-              {paymentMethod === "debt" ? (
-                <span className="mt-1 block text-xs font-normal text-[#5C0012]/65">
-                  Poin tidak dapat ditukar pada transaksi utang.
-                </span>
-              ) : null}
-            </label>
-          ) : null}
+  <label className="block text-sm font-semibold">
+    Poin yang ditukar
+    <input
+      className={`${fieldClassName} mt-2`}
+      type="text"
+      inputMode="numeric"
+      autoComplete="off"
+      placeholder="0"
+      value={pointsInput}
+      disabled={paymentMethod === "debt" || pending}
+      onChange={(event) => {
+        const digitsOnly = event.currentTarget.value.replace(/\D/g, "");
+        const maxPoints =
+          checkoutPricing?.availablePoints ?? selectedMember.totalPoints;
+        const numeric = Number(digitsOnly || 0);
+        if (numeric > maxPoints) {
+          setPointsInput(String(maxPoints));
+        } else {
+          setPointsInput(digitsOnly);
+        }
+        setMessage(null);
+      }}
+    />
+    {paymentMethod === "debt" ? (
+      <span className="mt-1 block text-xs font-normal text-[#5C0012]/65">
+        Poin tidak dapat ditukar pada transaksi utang.
+      </span>
+    ) : null}
+  </label>
+) : null}
         </div>
       </div>
 
@@ -927,7 +934,7 @@ export function PosTerminal({
             ) {
               setPaymentMethod(value);
               if (value === "debt") {
-                setPointsToRedeem(0);
+                setPointsInput("");
               }
               setMessage(null);
             }
