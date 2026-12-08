@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import {
+  deleteTransaction,
   getSalesReport,
   getTransactionReceipt,
 } from "@/app/actions/reports";
@@ -12,10 +13,12 @@ import type {
   SalesReportData,
   TransactionReceipt,
 } from "@/lib/report-types";
+import type { StoreRole } from "@/lib/session";
 
 type SalesReportsProps = {
   initialData: SalesReportData;
   initialFilters: ReportFilters;
+  role: StoreRole;
 };
 
 type Feedback = {
@@ -263,6 +266,7 @@ function ReceiptDialog({
 export function SalesReports({
   initialData,
   initialFilters,
+  role,
 }: SalesReportsProps) {
   const [report, setReport] = useState(initialData);
   const [filters, setFilters] = useState(initialFilters);
@@ -335,6 +339,51 @@ export function SalesReports({
       });
     } finally {
       setReceiptLoading(false);
+    }
+  }
+
+  async function handleDeleteTransaction(
+    transactionId: number,
+    shortCode: string
+  ) {
+    if (
+      pending ||
+      !window.confirm(
+        `Hapus permanen transaksi ${shortCode}? Stok dan saldo terkait akan disesuaikan. Tindakan ini tidak dapat dibatalkan.`
+      )
+    ) {
+      return;
+    }
+
+    setPending(true);
+    setFeedback(null);
+
+    try {
+      const result = await deleteTransaction(transactionId);
+      if (!result.success) {
+        setFeedback({ kind: "error", message: result.message });
+        return;
+      }
+
+      const refreshedReport = await getSalesReport(filters);
+      if (!refreshedReport.success) {
+        setFeedback({
+          kind: "error",
+          message: `${result.message} Namun laporan belum dapat diperbarui: ${refreshedReport.message}`,
+        });
+        return;
+      }
+
+      setReport(refreshedReport.data);
+      setFeedback({ kind: "success", message: result.message });
+    } catch {
+      setFeedback({
+        kind: "error",
+        message:
+          "Penghapusan transaksi belum dapat dipastikan. Periksa koneksi dan muat ulang laporan sebelum mencoba lagi.",
+      });
+    } finally {
+      setPending(false);
     }
   }
 
@@ -550,14 +599,31 @@ export function SalesReports({
                     <strong className="text-base">
                       Rp{formatRupiah(transaction.totalAmount)}
                     </strong>
-                    <button
-                      type="button"
-                      className={buttonClassName}
-                      disabled={pending || receiptLoading}
-                      onClick={() => void openReceipt(transaction.id)}
-                    >
-                      Lihat struk
-                    </button>
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <button
+                        type="button"
+                        className={buttonClassName}
+                        disabled={pending || receiptLoading}
+                        onClick={() => void openReceipt(transaction.id)}
+                      >
+                        Lihat struk
+                      </button>
+                      {role === "owner" ? (
+                        <button
+                          type="button"
+                          className="inline-flex min-h-11 items-center justify-center rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-sm font-semibold text-red-800 transition-colors hover:bg-red-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700 disabled:cursor-not-allowed disabled:opacity-60"
+                          disabled={pending || receiptLoading}
+                          onClick={() =>
+                            void handleDeleteTransaction(
+                              transaction.id,
+                              transaction.shortCode
+                            )
+                          }
+                        >
+                          Hapus transaksi
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
                 </div>
               </li>

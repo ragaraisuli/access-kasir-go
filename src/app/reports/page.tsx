@@ -37,6 +37,7 @@ async function ReportsContent() {
       <SalesReports
         initialData={initialData}
         initialFilters={initialFilters}
+        role={storeSession.role}
       />
     </AppShell>
   );
