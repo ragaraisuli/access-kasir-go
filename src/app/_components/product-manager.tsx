@@ -400,12 +400,18 @@ export function ProductManager({
   const [searchPending, setSearchPending] = useState(false);
   const [categoryPending, setCategoryPending] = useState(false);
   const [categoryName, setCategoryName] = useState("");
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string>("");
+  const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [createFormKey, setCreateFormKey] = useState(0);
   const [editingProductId, setEditingProductId] = useState<number | null>(null);
   const [stockQuantities, setStockQuantities] = useState<
     Record<number, string>
   >({});
   const [pendingProductId, setPendingProductId] = useState<number | null>(null);
+
+  const selectedCategory =
+    categories.find((category) => String(category.id) === selectedCategoryId) ??
+    null;
 
   async function handleSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -473,6 +479,9 @@ export function ProductManager({
         message: result.message,
       });
       if (result.success) {
+        setSelectedCategoryId((current) =>
+          current === String(category.id) ? "" : current
+        );
         setSearchResults(null);
         router.refresh();
       }
@@ -568,6 +577,7 @@ export function ProductManager({
     setFeedback({ kind: "success", message });
     if (mode === "create") {
       setCreateFormKey((key) => key + 1);
+      setIsCreateOpen(false);
     } else {
       setEditingProductId(null);
     }
@@ -647,27 +657,37 @@ export function ProductManager({
         </form>
 
         {categories.length > 0 ? (
-          <ul className="mt-4 flex flex-wrap gap-2">
-            {categories.map((category) => (
-              <li
-                key={category.id}
-                className="inline-flex min-h-11 items-center gap-2 rounded-full border border-[#5C0012]/15 bg-[#F5F2ED] py-1 pl-4 pr-1 text-sm font-medium"
+          <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
+            <label className="block flex-1 text-sm font-semibold text-[#5C0012]">
+              Daftar kategori ({categories.length})
+              <select
+                aria-label="Daftar kategori tersimpan"
+                className={fieldClassName}
+                value={selectedCategoryId}
+                onChange={(event) =>
+                  setSelectedCategoryId(event.currentTarget.value)
+                }
               >
-                <span>{category.name}</span>
-                {role === "owner" ? (
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteCategory(category)}
-                    disabled={categoryPending}
-                    aria-label={`Hapus kategori ${category.name}`}
-                    className="inline-flex min-h-9 min-w-9 items-center justify-center rounded-full text-[#5C0012] hover:bg-[#5C0012]/10 disabled:opacity-50"
-                  >
-                    <span aria-hidden="true">×</span>
-                  </button>
-                ) : null}
-              </li>
-            ))}
-          </ul>
+                <option value="">Pilih kategori untuk melihat / menghapus</option>
+                {categories.map((category) => (
+                  <option key={category.id} value={String(category.id)}>
+                    {category.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {role === "owner" && selectedCategory ? (
+              <button
+                type="button"
+                onClick={() => handleDeleteCategory(selectedCategory)}
+                disabled={categoryPending}
+                className="inline-flex min-h-12 shrink-0 items-center justify-center rounded-xl border border-red-200 px-4 py-3 text-sm font-semibold text-red-800 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Hapus kategori
+              </button>
+            ) : null}
+          </div>
         ) : (
           <p className="mt-4 text-sm text-[#5C0012]/65">
             Belum ada kategori. Produk tetap dapat disimpan tanpa kategori.
@@ -676,18 +696,38 @@ export function ProductManager({
       </section>
 
       <section className="rounded-3xl border border-[#5C0012]/10 bg-white p-5 shadow-sm sm:p-7">
-        <h2 className="text-lg font-bold">Tambah produk baru</h2>
-        <p className="mt-1 text-sm text-[#5C0012]/65">
-          Harga disimpan sebagai bilangan bulat Rupiah.
-        </p>
-        <div className="mt-5">
-          <ProductForm
-            key={createFormKey}
-            mode="create"
-            categories={categories}
-            onComplete={(message) => handleProductSaved(message, "create")}
-          />
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold">Tambah produk baru</h2>
+            <p className="mt-1 text-xs text-[#5C0012]/65">
+              Klik tombol untuk membuka form input produk baru.
+            </p>
+          </div>
+          <button
+            type="button"
+            aria-expanded={isCreateOpen}
+            onClick={() => setIsCreateOpen((open) => !open)}
+            className={
+              isCreateOpen
+                ? "inline-flex min-h-12 items-center justify-center rounded-xl border border-[#5C0012]/20 bg-white px-4 py-3 text-sm font-semibold text-[#5C0012] hover:bg-[#5C0012]/5"
+                : buttonClassName
+            }
+          >
+            {isCreateOpen ? "Tutup form" : "Tambah produk baru"}
+          </button>
         </div>
+
+        {isCreateOpen ? (
+          <div className="mt-5 border-t border-[#5C0012]/10 pt-5">
+            <ProductForm
+              key={createFormKey}
+              mode="create"
+              categories={categories}
+              onCancel={() => setIsCreateOpen(false)}
+              onComplete={(message) => handleProductSaved(message, "create")}
+            />
+          </div>
+        ) : null}
       </section>
 
       <section>
