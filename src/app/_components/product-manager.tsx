@@ -931,9 +931,7 @@ export function ProductManager({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold">Tambah produk baru</h2>
-            <p className="mt-1 text-xs text-[#5C0012]/65">
-              Klik tombol untuk membuka form input produk baru.
-            </p>
+            <p className="mt-1 text-xs text-[#5C0012]/65"></p>
           </div>
           <button
             type="button"
