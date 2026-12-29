@@ -14,6 +14,7 @@ import type {
   ProductCsvImportSummary,
   ProductCsvRowError,
 } from "@/lib/product-csv";
+import { createProductsXlsx } from "@/lib/product-xlsx";
 
 const MAX_IMPORT_BODY_BYTES = 2_000_000;
 
@@ -145,6 +146,14 @@ export async function GET(request: Request) {
   }
 
   const url = new URL(request.url);
+  const format = url.searchParams.get("format") ?? "csv";
+  if (format !== "csv" && format !== "xlsx") {
+    return Response.json(
+      { error: "Format export harus csv atau xlsx." },
+      { status: 400 }
+    );
+  }
+
   const search = url.searchParams.get("search")?.trim() ?? "";
   if (search.length > 100) {
     return Response.json(
@@ -207,6 +216,18 @@ export async function GET(request: Request) {
     )
     .where(and(...conditions))
     .orderBy(asc(products.name), asc(products.id));
+
+  if (format === "xlsx") {
+    const workbookBuffer = await createProductsXlsx(rows);
+    return new Response(new Uint8Array(workbookBuffer), {
+      headers: {
+        "Cache-Control": "private, no-store, max-age=0",
+        "Content-Disposition": 'attachment; filename="products.xlsx"',
+        "Content-Type":
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      },
+    });
+  }
 
   const lines = [
     PRODUCT_CSV_HEADERS.join(","),

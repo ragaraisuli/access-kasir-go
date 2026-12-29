@@ -535,7 +535,9 @@ export function ProductManager({
   const [csvFileName, setCsvFileName] = useState("");
   const [csvParsing, setCsvParsing] = useState(false);
   const [csvImporting, setCsvImporting] = useState(false);
-  const [csvExporting, setCsvExporting] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<
+    "csv" | "xlsx" | null
+  >(null);
   const productDetailsRef = useRef<HTMLDivElement>(null);
   const productDetailsTriggerRef = useRef<HTMLButtonElement>(null);
   const importDialogRef = useRef<HTMLDivElement>(null);
@@ -692,12 +694,13 @@ export function ProductManager({
     }
   }
 
-  async function handleExportProducts() {
-    setCsvExporting(true);
+  async function handleExportProducts(format: "csv" | "xlsx") {
+    setExportingFormat(format);
     setFeedback(null);
 
     try {
       const params = new URLSearchParams();
+      params.set("format", format);
       if (query.trim()) {
         params.set("search", query.trim());
       }
@@ -711,10 +714,10 @@ export function ProductManager({
         );
       }
 
-      downloadFile(await response.blob(), "products.csv");
+      downloadFile(await response.blob(), `products.${format}`);
       setFeedback({
         kind: "success",
-        message: "CSV produk berhasil diekspor.",
+        message: `Produk berhasil diekspor sebagai ${format.toUpperCase()}.`,
       });
     } catch (error) {
       setFeedback({
@@ -725,7 +728,7 @@ export function ProductManager({
             : "CSV produk belum berhasil diekspor.",
       });
     } finally {
-      setCsvExporting(false);
+      setExportingFormat(null);
     }
   }
 
@@ -1145,11 +1148,19 @@ export function ProductManager({
               <>
                 <button
                   type="button"
-                  onClick={handleExportProducts}
-                  disabled={csvExporting}
+                  onClick={() => handleExportProducts("csv")}
+                  disabled={exportingFormat !== null}
                   className={compactButtonClassName}
                 >
-                  {csvExporting ? "Mengekspor..." : "Export CSV"}
+                  {exportingFormat === "csv" ? "Mengekspor..." : "Export CSV"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleExportProducts("xlsx")}
+                  disabled={exportingFormat !== null}
+                  className={compactButtonClassName}
+                >
+                  {exportingFormat === "xlsx" ? "Mengekspor..." : "Export XLSX"}
                 </button>
                 <button
                   type="button"
