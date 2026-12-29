@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { categories, products } from "@/db/schema";
 import { getStoreSessionContext } from "@/lib/session";
 import {
+  MAX_PRODUCT_IMPORT_BYTES,
   MAX_PRODUCT_CSV_ROWS,
   PRODUCT_CSV_HEADERS,
   productCsvImportRowSchema,
@@ -14,7 +15,10 @@ import type {
   ProductCsvImportSummary,
   ProductCsvRowError,
 } from "@/lib/product-csv";
-import { createProductsXlsx } from "@/lib/product-xlsx";
+import {
+  createProductsXlsx,
+  parseProductsXlsx,
+} from "@/lib/product-xlsx";
 
 const MAX_IMPORT_BODY_BYTES = 2_000_000;
 
@@ -147,11 +151,24 @@ export async function GET(request: Request) {
 
   const url = new URL(request.url);
   const format = url.searchParams.get("format") ?? "csv";
-  if (format !== "csv" && format !== "xlsx") {
+  if (format !== "csv" && format !== "xlsx" && format !== "template") {
     return Response.json(
       { error: "Format export harus csv atau xlsx." },
       { status: 400 }
     );
+  }
+
+  if (format === "template") {
+    const workbookBuffer = await createProductsXlsx([]);
+    return new Response(new Uint8Array(workbookBuffer), {
+      headers: {
+        "Cache-Control": "private, no-store, max-age=0",
+        "Content-Disposition":
+          'attachment; filename="products-template.xlsx"',
+        "Content-Type":
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      },
+    });
   }
 
   const search = url.searchParams.get("search")?.trim() ?? "";
@@ -260,6 +277,72 @@ export async function POST(request: Request) {
   const authResult = await getOwnerSession();
   if ("response" in authResult) {
     return authResult.response;
+  }
+
+  if (request.headers.get("content-type")?.includes("multipart/form-data")) {
+    const contentLength = request.headers.get("content-length");
+    if (contentLength && Number(contentLength) > MAX_IMPORT_BODY_BYTES) {
+      return Response.json(
+        { error: "Ukuran file import melebihi batas." },
+        { status: 413 }
+      );
+    }
+
+    const formData = await request.formData();
+    const file = formData.get("file");
+    if (!(file instanceof File) || file.size === 0) {
+      return Response.json(
+        { error: "Pilih file XLSX yang akan diperiksa." },
+        { status: 400 }
+      );
+    }
+    if (
+      file.size > MAX_PRODUCT_IMPORT_BYTES ||
+      !file.name.toLowerCase().endsWith(".xlsx")
+    ) {
+      return Response.json(
+        { error: "File harus berformat XLSX dan berukuran maksimal 1 MB." },
+        { status: 400 }
+      );
+    }
+
+    let preview;
+    try {
+      preview = await parseProductsXlsx(await file.arrayBuffer());
+    } catch {
+      return Response.json(
+        { error: "File XLSX tidak valid atau tidak dapat dibaca." },
+        { status: 400 }
+      );
+    }
+
+    const skuValues = preview.rows.flatMap((row) =>
+      row.sku ? [row.sku] : []
+    );
+    const existingSkuRows =
+      skuValues.length > 0
+        ? await db
+            .select({ sku: products.sku })
+            .from(products)
+            .where(
+              and(
+                eq(products.tenantId, authResult.session.tenantId),
+                inArray(products.sku, skuValues)
+              )
+            )
+        : [];
+    const existingSkus = new Set(
+      existingSkuRows.flatMap((row) => (row.sku ? [row.sku] : []))
+    );
+    const updated = preview.rows.filter(
+      (row) => row.sku && existingSkus.has(row.sku)
+    ).length;
+
+    return Response.json({
+      ...preview,
+      inserted: preview.rows.length - updated,
+      updated,
+    });
   }
 
   let body: unknown;

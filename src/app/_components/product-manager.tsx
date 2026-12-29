@@ -24,13 +24,12 @@ import type {
   ProductListItem,
 } from "@/lib/product-types";
 import {
-  MAX_PRODUCT_CSV_BYTES,
-  parseProductCsv,
-  PRODUCT_CSV_TEMPLATE,
+  MAX_PRODUCT_IMPORT_BYTES,
+  productCsvImportPreviewSchema,
   productCsvImportSummarySchema,
 } from "@/lib/product-csv";
 import type {
-  ProductCsvPreview,
+  ProductCsvImportPreview,
   ProductCsvRowError,
   ProductCsvImportSummary,
 } from "@/lib/product-csv";
@@ -528,16 +527,17 @@ export function ProductManager({
   const [pendingProductId, setPendingProductId] = useState<number | null>(null);
   const [activeProductSnapshot, setActiveProductSnapshot] =
     useState<ProductListItem | null>(null);
-  const [csvPreview, setCsvPreview] = useState<ProductCsvPreview | null>(null);
-  const [csvImportSummary, setCsvImportSummary] =
+  const [importPreview, setImportPreview] =
+    useState<ProductCsvImportPreview | null>(null);
+  const [importSummary, setImportSummary] =
     useState<ProductCsvImportSummary | null>(null);
-  const [csvErrorMessage, setCsvErrorMessage] = useState<string | null>(null);
-  const [csvFileName, setCsvFileName] = useState("");
-  const [csvParsing, setCsvParsing] = useState(false);
-  const [csvImporting, setCsvImporting] = useState(false);
-  const [exportingFormat, setExportingFormat] = useState<
-    "csv" | "xlsx" | null
-  >(null);
+  const [importErrorMessage, setImportErrorMessage] = useState<string | null>(
+    null
+  );
+  const [importFileName, setImportFileName] = useState("");
+  const [importParsing, setImportParsing] = useState(false);
+  const [importSubmitting, setImportSubmitting] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<"xlsx" | null>(null);
   const productDetailsRef = useRef<HTMLDivElement>(null);
   const productDetailsTriggerRef = useRef<HTMLButtonElement>(null);
   const importDialogRef = useRef<HTMLDivElement>(null);
@@ -551,9 +551,9 @@ export function ProductManager({
       activeProductSnapshot
     : null;
   const activeProductId = activeProductSnapshot?.id;
-  const csvErrors: ProductCsvRowError[] = [
-    ...(csvPreview?.errors ?? []),
-    ...(csvImportSummary?.errors ?? []),
+  const importErrors: ProductCsvRowError[] = [
+    ...(importPreview?.errors ?? []),
+    ...(importSummary?.errors ?? []),
   ];
 
   const transitionProductDetails = useCallback((
@@ -694,13 +694,13 @@ export function ProductManager({
     }
   }
 
-  async function handleExportProducts(format: "csv" | "xlsx") {
-    setExportingFormat(format);
+  async function handleExportProducts() {
+    setExportingFormat("xlsx");
     setFeedback(null);
 
     try {
       const params = new URLSearchParams();
-      params.set("format", format);
+      params.set("format", "xlsx");
       if (query.trim()) {
         params.set("search", query.trim());
       }
@@ -710,14 +710,14 @@ export function ProductManager({
       if (!response.ok) {
         const payload: unknown = await response.json().catch(() => null);
         throw new Error(
-          getApiErrorMessage(payload, "CSV produk belum berhasil diekspor.")
+          getApiErrorMessage(payload, "Produk belum berhasil diekspor.")
         );
       }
 
-      downloadFile(await response.blob(), `products.${format}`);
+      downloadFile(await response.blob(), "products.xlsx");
       setFeedback({
         kind: "success",
-        message: `Produk berhasil diekspor sebagai ${format.toUpperCase()}.`,
+        message: "Produk berhasil diekspor sebagai XLSX.",
       });
     } catch (error) {
       setFeedback({
@@ -725,23 +725,23 @@ export function ProductManager({
         message:
           error instanceof Error
             ? error.message
-            : "CSV produk belum berhasil diekspor.",
+            : "Produk belum berhasil diekspor.",
       });
     } finally {
       setExportingFormat(null);
     }
   }
 
-  function openCsvImport(trigger: HTMLButtonElement) {
+  function openProductImport(trigger: HTMLButtonElement) {
     importTriggerRef.current = trigger;
-    setCsvPreview(null);
-    setCsvImportSummary(null);
-    setCsvErrorMessage(null);
-    setCsvFileName("");
+    setImportPreview(null);
+    setImportSummary(null);
+    setImportErrorMessage(null);
+    setImportFileName("");
     setIsImportOpen(true);
   }
 
-  async function handleCsvFileChange(event: ChangeEvent<HTMLInputElement>) {
+  async function handleXlsxFileChange(event: ChangeEvent<HTMLInputElement>) {
     const input = event.currentTarget;
     const file = input.files?.[0];
     input.value = "";
@@ -749,90 +749,107 @@ export function ProductManager({
       return;
     }
 
-    setCsvFileName(file.name);
-    setCsvPreview(null);
-    setCsvImportSummary(null);
-    setCsvErrorMessage(null);
-    if (file.size > MAX_PRODUCT_CSV_BYTES) {
-      setCsvPreview({
-        rows: [],
-        errors: [
-          {
-            row: 1,
-            message: "Ukuran file maksimal 1 MB.",
-          },
-        ],
-        rowCount: 0,
-        canImport: false,
-      });
-      return;
-    }
-
-    setCsvParsing(true);
-    try {
-      const csvText = new TextDecoder("utf-8", { fatal: true }).decode(
-        await file.arrayBuffer()
+    setImportFileName(file.name);
+    setImportPreview(null);
+    setImportSummary(null);
+    setImportErrorMessage(null);
+    if (
+      file.size > MAX_PRODUCT_IMPORT_BYTES ||
+      !file.name.toLowerCase().endsWith(".xlsx")
+    ) {
+      setImportErrorMessage(
+        "Pilih file XLSX dengan ukuran maksimal 1 MB."
       );
-      setCsvPreview(parseProductCsv(csvText));
-    } catch {
-      setCsvPreview({
-        rows: [],
-        errors: [
-          {
-            row: 1,
-            message: "File CSV tidak dapat dibaca sebagai UTF-8.",
-          },
-        ],
-        rowCount: 0,
-        canImport: false,
-      });
-    } finally {
-      setCsvParsing(false);
-    }
-  }
-
-  async function handleConfirmCsvImport() {
-    if (!csvPreview?.canImport || csvImporting) {
       return;
     }
 
-    setCsvImporting(true);
-    setCsvErrorMessage(null);
+    setImportParsing(true);
     try {
+      const formData = new FormData();
+      formData.append("file", file);
       const response = await fetch("/api/products/csv", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rows: csvPreview.rows }),
+        body: formData,
       });
       const payload: unknown = await response.json().catch(() => null);
       if (!response.ok) {
         throw new Error(
-          getApiErrorMessage(payload, "Import CSV belum berhasil.")
+          getApiErrorMessage(payload, "File XLSX belum berhasil divalidasi.")
+        );
+      }
+
+      const preview = productCsvImportPreviewSchema.safeParse(payload);
+      if (!preview.success) {
+        throw new Error("Respons validasi XLSX tidak valid.");
+      }
+      setImportPreview(preview.data);
+    } catch (error) {
+      setImportErrorMessage(
+        error instanceof Error
+          ? error.message
+          : "File XLSX belum berhasil divalidasi."
+      );
+    } finally {
+      setImportParsing(false);
+    }
+  }
+
+  async function handleConfirmXlsxImport() {
+    if (!importPreview?.canImport || importSubmitting) {
+      return;
+    }
+
+    setImportSubmitting(true);
+    setImportErrorMessage(null);
+    try {
+      const response = await fetch("/api/products/csv", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rows: importPreview.rows }),
+      });
+      const payload: unknown = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(
+          getApiErrorMessage(payload, "Import XLSX belum berhasil.")
         );
       }
 
       const summary = productCsvImportSummarySchema.safeParse(payload);
       if (!summary.success) {
-        throw new Error("Respons import CSV tidak valid.");
+        throw new Error("Respons import XLSX tidak valid.");
       }
 
-      setCsvImportSummary(summary.data);
+      setImportSummary(summary.data);
       setSearchResults(null);
       router.refresh();
     } catch (error) {
-      setCsvErrorMessage(
-        error instanceof Error ? error.message : "Import CSV belum berhasil."
+      setImportErrorMessage(
+        error instanceof Error ? error.message : "Import XLSX belum berhasil."
       );
     } finally {
-      setCsvImporting(false);
+      setImportSubmitting(false);
     }
   }
 
-  function handleDownloadCsvTemplate() {
-    downloadFile(
-      new Blob([PRODUCT_CSV_TEMPLATE], { type: "text/csv;charset=utf-8" }),
-      "products-template.csv"
-    );
+  async function handleDownloadXlsxTemplate() {
+    try {
+      const response = await fetch("/api/products/csv?format=template", {
+        cache: "no-store",
+      });
+      if (!response.ok) {
+        const payload: unknown = await response.json().catch(() => null);
+        throw new Error(
+          getApiErrorMessage(payload, "Template XLSX belum berhasil diunduh.")
+        );
+      }
+      downloadFile(await response.blob(), "products-template.xlsx");
+    } catch (error) {
+      setImportErrorMessage(
+        error instanceof Error
+          ? error.message
+          : "Template XLSX belum berhasil diunduh."
+      );
+    }
   }
 
   async function handleCreateCategory(event: FormEvent<HTMLFormElement>) {
@@ -1148,26 +1165,18 @@ export function ProductManager({
               <>
                 <button
                   type="button"
-                  onClick={() => handleExportProducts("csv")}
+                  onClick={handleExportProducts}
                   disabled={exportingFormat !== null}
                   className={compactButtonClassName}
                 >
-                  {exportingFormat === "csv" ? "Mengekspor..." : "Export CSV"}
+                  {exportingFormat === "xlsx" ? "Mengekspor..." : "Eksport"}
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleExportProducts("xlsx")}
-                  disabled={exportingFormat !== null}
+                  onClick={(event) => openProductImport(event.currentTarget)}
                   className={compactButtonClassName}
                 >
-                  {exportingFormat === "xlsx" ? "Mengekspor..." : "Export XLSX"}
-                </button>
-                <button
-                  type="button"
-                  onClick={(event) => openCsvImport(event.currentTarget)}
-                  className={compactButtonClassName}
-                >
-                  Import CSV
+                  Import
                 </button>
               </>
             ) : null}
@@ -1203,7 +1212,7 @@ export function ProductManager({
         <div className="fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-4">
           <button
             type="button"
-            aria-label="Tutup import CSV"
+            aria-label="Tutup import produk"
             onClick={() => setIsImportOpen(false)}
             className="absolute inset-0 bg-[#220008]/45 backdrop-blur-sm"
           />
@@ -1224,12 +1233,12 @@ export function ProductManager({
                   id="product-import-heading"
                   className="mt-1 text-xl font-bold"
                 >
-                  Import produk CSV
+                  Import produk XLSX
                 </h2>
               </div>
               <button
                 type="button"
-                aria-label="Tutup import CSV"
+                aria-label="Tutup import produk"
                 onClick={() => setIsImportOpen(false)}
                 className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded-xl border border-[#5C0012]/15 bg-white text-xl text-[#5C0012]"
               >
@@ -1238,60 +1247,63 @@ export function ProductManager({
             </div>
 
             <p className="mt-3 text-sm leading-6 text-[#5C0012]/70">
-              Pilih CSV UTF-8. Data akan divalidasi dan ditampilkan terlebih
-              dahulu sebelum disimpan. Maksimal 1 MB dan 1.000 baris per file.
+              Pilih file XLSX. Data pada sheet pertama akan divalidasi dan
+              ditampilkan terlebih dahulu sebelum disimpan. Maksimal 1 MB dan
+              1.000 baris per file.
             </p>
 
             <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
               <label className="block min-w-0 flex-1 text-sm font-semibold text-[#5C0012]">
-                File CSV
+                File XLSX
                 <input
                   className={fieldClassName}
                   type="file"
-                  accept=".csv,text/csv"
-                  onChange={handleCsvFileChange}
-                  disabled={csvParsing || csvImporting}
+                  accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                  onChange={handleXlsxFileChange}
+                  disabled={importParsing || importSubmitting}
                 />
               </label>
               <button
                 type="button"
-                onClick={handleDownloadCsvTemplate}
+                onClick={handleDownloadXlsxTemplate}
                 className={compactButtonClassName}
               >
-                Download template
+                Download template XLSX
               </button>
             </div>
 
-            {csvFileName ? (
+            {importFileName ? (
               <p className="mt-3 break-all text-sm text-[#5C0012]/70">
-                File: {csvFileName}
+                File: {importFileName}
               </p>
             ) : null}
 
-            {csvParsing ? (
+            {importParsing ? (
               <p role="status" className="mt-4 text-sm text-[#5C0012]/70">
-                Membaca dan memvalidasi CSV...
+                Membaca dan memvalidasi XLSX...
               </p>
             ) : null}
 
-            {csvPreview ? (
+            {importPreview ? (
               <div className="mt-4 rounded-2xl border border-[#5C0012]/10 bg-white p-4">
                 <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
                   <p className="font-semibold">
-                    {csvPreview.rows.length} baris valid
+                    {importPreview.rows.length} baris valid:{" "}
+                    {importPreview.inserted} insert, {importPreview.updated}{" "}
+                    update
                   </p>
                   <p className="text-[#5C0012]/65">
-                    {csvPreview.rowCount} baris data
+                    {importPreview.rowCount} baris data
                   </p>
                   <p className="text-[#5C0012]/65">
-                    {csvErrors.length} error
+                    {importErrors.length} error
                   </p>
                 </div>
 
-                {csvErrors.length > 0 ? (
+                {importErrors.length > 0 ? (
                   <div className="mt-3 max-h-48 overflow-y-auto overscroll-contain rounded-xl bg-red-50 p-3">
                     <ul className="space-y-2 text-sm text-red-800">
-                      {csvErrors.map((error, index) => (
+                      {importErrors.map((error, index) => (
                         <li key={`${error.row}-${index}`}>
                           Baris {error.row}: {error.message}
                         </li>
@@ -1304,25 +1316,25 @@ export function ProductManager({
                   </p>
                 )}
 
-                {csvImportSummary ? (
+                {importSummary ? (
                   <p
                     role="status"
                     className="mt-3 rounded-xl bg-[#5C0012]/5 px-3 py-2 text-sm text-[#5C0012]"
                   >
-                    Import selesai: {csvImportSummary.inserted} ditambahkan,{" "}
-                    {csvImportSummary.updated} diperbarui,{" "}
-                    {csvImportSummary.createdCategories} kategori dibuat.
+                    Import selesai: {importSummary.inserted} ditambahkan,{" "}
+                    {importSummary.updated} diperbarui,{" "}
+                    {importSummary.createdCategories} kategori dibuat.
                   </p>
                 ) : null}
               </div>
             ) : null}
 
-            {csvErrorMessage ? (
+            {importErrorMessage ? (
               <p
                 role="alert"
                 className="mt-4 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800"
               >
-                {csvErrorMessage}
+                {importErrorMessage}
               </p>
             ) : null}
 
@@ -1336,16 +1348,16 @@ export function ProductManager({
               </button>
               <button
                 type="button"
-                onClick={handleConfirmCsvImport}
+                onClick={handleConfirmXlsxImport}
                 disabled={
-                  !csvPreview?.canImport ||
-                  csvParsing ||
-                  csvImporting ||
-                  csvImportSummary !== null
+                  !importPreview?.canImport ||
+                  importParsing ||
+                  importSubmitting ||
+                  importSummary !== null
                 }
                 className={buttonClassName}
               >
-                {csvImporting ? "Mengimpor..." : "Konfirmasi Import"}
+                {importSubmitting ? "Mengimpor..." : "Konfirmasi Import"}
               </button>
             </div>
           </div>

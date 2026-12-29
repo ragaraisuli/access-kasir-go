@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const MAX_PRODUCT_CSV_BYTES = 1_000_000;
+export const MAX_PRODUCT_IMPORT_BYTES = 1_000_000;
 export const MAX_PRODUCT_CSV_ROWS = 1_000;
 export const PRODUCT_CSV_HEADERS = [
   "sku",
@@ -43,7 +43,24 @@ export const productCsvImportSummarySchema = z.object({
   ),
 });
 
+export const productCsvImportPreviewSchema = z.object({
+  rows: z.array(productCsvImportRowSchema),
+  errors: z.array(
+    z.object({
+      row: z.number().int().nonnegative(),
+      message: z.string(),
+    })
+  ),
+  rowCount: z.number().int().nonnegative(),
+  canImport: z.boolean(),
+  inserted: z.number().int().nonnegative(),
+  updated: z.number().int().nonnegative(),
+});
+
 export type ProductCsvImportRow = z.infer<typeof productCsvImportRowSchema>;
+export type ProductCsvImportPreview = z.infer<
+  typeof productCsvImportPreviewSchema
+>;
 export type ProductCsvImportSummary = z.infer<
   typeof productCsvImportSummarySchema
 >;
