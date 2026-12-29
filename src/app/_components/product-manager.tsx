@@ -2,8 +2,9 @@
 
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { flushSync } from "react-dom";
 import {
   adjustProductStock,
   createCategory,
@@ -38,6 +39,10 @@ type ProductManagerProps = {
 type Feedback = {
   kind: "error" | "success";
   message: string;
+};
+
+type ViewTransitionDocument = Document & {
+  startViewTransition?: (callback: () => void) => unknown;
 };
 
 function FeedbackMessage({ feedback }: { feedback: Feedback | null }) {
@@ -470,18 +475,142 @@ export function ProductManager({
   const [categoryPending, setCategoryPending] = useState(false);
   const [categoryName, setCategoryName] = useState("");
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>("");
+  const [isCategoryOpen, setIsCategoryOpen] = useState(false);
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [createFormKey, setCreateFormKey] = useState(0);
   const [editingProductId, setEditingProductId] = useState<number | null>(null);
   const [stockQuantities, setStockQuantities] = useState<
     Record<number, string>
   >({});
+  const [stockAdjustmentDirection, setStockAdjustmentDirection] = useState<
+    "increase" | "decrease"
+  >("increase");
   const jakartaToday = getJakartaToday();
   const [pendingProductId, setPendingProductId] = useState<number | null>(null);
+  const [activeProductSnapshot, setActiveProductSnapshot] =
+    useState<ProductListItem | null>(null);
+  const productDetailsRef = useRef<HTMLDivElement>(null);
+  const productDetailsTriggerRef = useRef<HTMLButtonElement>(null);
 
   const selectedCategory =
     categories.find((category) => String(category.id) === selectedCategoryId) ??
     null;
+  const activeProduct = activeProductSnapshot
+    ? products.find((product) => product.id === activeProductSnapshot.id) ??
+      activeProductSnapshot
+    : null;
+  const activeProductId = activeProductSnapshot?.id;
+
+  const transitionProductDetails = useCallback((
+    product: ProductListItem | null,
+    trigger?: HTMLButtonElement
+  ) => {
+    if (trigger) {
+      productDetailsTriggerRef.current = trigger;
+    }
+
+    const update = () =>
+      flushSync(() => {
+        setActiveProductSnapshot(product);
+        setEditingProductId(null);
+        if (product) {
+          setStockAdjustmentDirection("increase");
+        }
+      });
+    const transitionDocument = document as ViewTransitionDocument;
+
+    if (
+      typeof transitionDocument.startViewTransition === "function" &&
+      !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      try {
+        transitionDocument.startViewTransition(update);
+      } catch (error) {
+        if (error instanceof DOMException && error.name === "InvalidStateError") {
+          update();
+        } else {
+          throw error;
+        }
+      }
+    } else {
+      update();
+    }
+  }, []);
+
+  const closeProductDetails = useCallback(() => {
+    transitionProductDetails(null);
+  }, [transitionProductDetails]);
+
+  useEffect(() => {
+    if (activeProductId === undefined) {
+      return;
+    }
+
+    const previousOverflow = document.body.style.overflow;
+    const previousPaddingRight = document.body.style.paddingRight;
+    const bodyPaddingRight =
+      Number.parseFloat(window.getComputedStyle(document.body).paddingRight) ||
+      0;
+    const scrollbarWidth =
+      window.innerWidth - document.documentElement.clientWidth;
+    document.body.style.overflow = "hidden";
+    if (scrollbarWidth > 0) {
+      document.body.style.paddingRight = `${
+        bodyPaddingRight + scrollbarWidth
+      }px`;
+    }
+
+    const panel = productDetailsRef.current;
+    panel?.focus();
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeProductDetails();
+        return;
+      }
+
+      if (event.key !== "Tab" || !panel) {
+        return;
+      }
+
+      const focusableElements = panel.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      );
+      const firstElement = focusableElements[0];
+      const lastElement = focusableElements[focusableElements.length - 1];
+
+      if (!firstElement || !lastElement) {
+        event.preventDefault();
+        panel.focus();
+      } else if (
+        event.shiftKey &&
+        (document.activeElement === firstElement ||
+          document.activeElement === panel)
+      ) {
+        event.preventDefault();
+        lastElement.focus();
+      } else if (
+        !event.shiftKey &&
+        (document.activeElement === lastElement ||
+          document.activeElement === panel)
+      ) {
+        event.preventDefault();
+        firstElement.focus();
+      }
+    }
+
+    document.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.body.style.overflow = previousOverflow;
+      document.body.style.paddingRight = previousPaddingRight;
+      if (productDetailsTriggerRef.current?.isConnected) {
+        productDetailsTriggerRef.current.focus();
+      }
+    };
+  }, [activeProductId, closeProductDetails]);
 
   async function handleSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -631,6 +760,9 @@ export function ProductManager({
       });
       if (result.success) {
         setSearchResults(null);
+        if (activeProductSnapshot?.id === product.id) {
+          closeProductDetails();
+        }
         router.refresh();
       }
     } catch {
@@ -667,7 +799,7 @@ export function ProductManager({
         </p>
       </header>
 
-      <FeedbackMessage feedback={feedback} />
+      {activeProduct ? null : <FeedbackMessage feedback={feedback} />}
 
       <section className="rounded-3xl border border-[#5C0012]/10 bg-white p-5 shadow-sm sm:p-7">
         <h2 className="text-lg font-bold">Cari produk</h2>
@@ -698,71 +830,101 @@ export function ProductManager({
       </section>
 
       <section className="rounded-3xl border border-[#5C0012]/10 bg-white p-5 shadow-sm sm:p-7">
-        <h2 className="text-lg font-bold">Kategori</h2>
-        <form
-          className="mt-4 flex flex-col gap-3 sm:flex-row"
-          onSubmit={handleCreateCategory}
-        >
-          <label className="sr-only" htmlFor="new-category-name">
-            Nama kategori baru
-          </label>
-          <input
-            id="new-category-name"
-            className={`${fieldClassName} mt-0 flex-1`}
-            type="text"
-            name="name"
-            value={categoryName}
-            onChange={(event) => setCategoryName(event.currentTarget.value)}
-            maxLength={80}
-            required
-            placeholder="Nama kategori baru"
-          />
-          <button
-            className={buttonClassName}
-            type="submit"
-            disabled={categoryPending}
-          >
-            {categoryPending ? "Menyimpan..." : "Tambah kategori"}
-          </button>
-        </form>
-
-        {categories.length > 0 ? (
-          <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
-            <label className="block flex-1 text-sm font-semibold text-[#5C0012]">
-              Daftar kategori ({categories.length})
-              <select
-                aria-label="Daftar kategori tersimpan"
-                className={fieldClassName}
-                value={selectedCategoryId}
-                onChange={(event) =>
-                  setSelectedCategoryId(event.currentTarget.value)
-                }
-              >
-                <option value="">Pilih kategori untuk melihat / menghapus</option>
-                {categories.map((category) => (
-                  <option key={category.id} value={String(category.id)}>
-                    {category.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            {role === "owner" && selectedCategory ? (
-              <button
-                type="button"
-                onClick={() => handleDeleteCategory(selectedCategory)}
-                disabled={categoryPending}
-                className="inline-flex min-h-12 shrink-0 items-center justify-center rounded-xl border border-red-200 px-4 py-3 text-sm font-semibold text-red-800 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Hapus kategori
-              </button>
-            ) : null}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-lg font-bold">Kategori</h2>
+            <p className="mt-1 text-sm text-[#5C0012]/65">
+              {categories.length} kategori tersimpan
+            </p>
           </div>
-        ) : (
-          <p className="mt-4 text-sm text-[#5C0012]/65">
-            Belum ada kategori. Produk tetap dapat disimpan tanpa kategori.
-          </p>
-        )}
+          <button
+            type="button"
+            aria-expanded={isCategoryOpen}
+            aria-controls="category-management-panel"
+            onClick={() => setIsCategoryOpen((open) => !open)}
+            className={
+              isCategoryOpen
+                ? "inline-flex min-h-12 shrink-0 items-center justify-center rounded-xl border border-[#5C0012]/20 bg-white px-4 py-3 text-sm font-semibold text-[#5C0012] hover:bg-[#5C0012]/5"
+                : buttonClassName
+            }
+          >
+            {isCategoryOpen ? "Tutup kategori" : "Kelola kategori"}
+          </button>
+        </div>
+
+        {isCategoryOpen ? (
+          <div
+            id="category-management-panel"
+            className="mt-5 border-t border-[#5C0012]/10 pt-5"
+          >
+            <form
+              className="flex flex-col gap-3 sm:flex-row"
+              onSubmit={handleCreateCategory}
+            >
+              <label className="sr-only" htmlFor="new-category-name">
+                Nama kategori baru
+              </label>
+              <input
+                id="new-category-name"
+                className={`${fieldClassName} mt-0 min-w-0 flex-1`}
+                type="text"
+                name="name"
+                value={categoryName}
+                onChange={(event) => setCategoryName(event.currentTarget.value)}
+                maxLength={80}
+                required
+                placeholder="Nama kategori baru"
+              />
+              <button
+                className={`${buttonClassName} w-full sm:w-auto`}
+                type="submit"
+                disabled={categoryPending}
+              >
+                {categoryPending ? "Menyimpan..." : "Tambah kategori"}
+              </button>
+            </form>
+
+            {categories.length > 0 ? (
+              <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
+                <label className="block min-w-0 flex-1 text-sm font-semibold text-[#5C0012]">
+                  Daftar kategori ({categories.length})
+                  <select
+                    aria-label="Daftar kategori tersimpan"
+                    className={fieldClassName}
+                    value={selectedCategoryId}
+                    onChange={(event) =>
+                      setSelectedCategoryId(event.currentTarget.value)
+                    }
+                  >
+                    <option value="">
+                      Pilih kategori untuk melihat / menghapus
+                    </option>
+                    {categories.map((category) => (
+                      <option key={category.id} value={String(category.id)}>
+                        {category.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                {role === "owner" && selectedCategory ? (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteCategory(selectedCategory)}
+                    disabled={categoryPending}
+                    className="inline-flex min-h-12 w-full shrink-0 items-center justify-center rounded-xl border border-red-200 px-4 py-3 text-sm font-semibold text-red-800 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+                  >
+                    Hapus kategori
+                  </button>
+                ) : null}
+              </div>
+            ) : (
+              <p className="mt-4 text-sm leading-6 text-[#5C0012]/65">
+                Belum ada kategori. Produk tetap dapat disimpan tanpa kategori.
+              </p>
+            )}
+          </div>
+        ) : null}
       </section>
 
       <section className="rounded-3xl border border-[#5C0012]/10 bg-white p-5 shadow-sm sm:p-7">
@@ -816,154 +978,316 @@ export function ProductManager({
             baru.
           </div>
         ) : (
-          <ul className="space-y-4">
+          <ul className="space-y-3">
             {products.map((product) => (
-              <li
-                key={product.id}
-                className="rounded-3xl border border-[#5C0012]/10 bg-white p-5 shadow-sm sm:p-6"
-              >
-                <div className="flex flex-col gap-4 sm:flex-row">
-                  {product.imageUrl ? (
-                    <div className="relative h-24 w-24 shrink-0 overflow-hidden rounded-2xl bg-[#F5F2ED]">
-                      <Image
-                        src={product.imageUrl}
-                        alt={`Foto ${product.name}`}
-                        fill
-                        sizes="96px"
-                        className="object-cover"
-                      />
+              <li key={product.id}>
+                <button
+                  type="button"
+                  aria-haspopup="dialog"
+                  onClick={(event) =>
+                    transitionProductDetails(product, event.currentTarget)
+                  }
+                  className="block w-full rounded-3xl border border-[#5C0012]/10 bg-white p-4 text-left shadow-sm transition-colors hover:border-[#5C0012]/25 hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5C0012] sm:p-5"
+                >
+                  <div className="flex min-w-0 items-center gap-3 sm:gap-4">
+                    <div
+                      className="relative h-16 w-16 shrink-0 overflow-hidden rounded-2xl bg-[#F5F2ED] sm:h-24 sm:w-24"
+                      style={{
+                        viewTransitionName:
+                          activeProductSnapshot?.id === product.id
+                            ? "none"
+                            : `product-image-${product.id}`,
+                      }}
+                    >
+                      {product.imageUrl ? (
+                        <Image
+                          src={product.imageUrl}
+                          alt=""
+                          fill
+                          sizes="(min-width: 640px) 96px, 64px"
+                          className="object-cover"
+                        />
+                      ) : (
+                        <span className="grid h-full place-items-center px-1 text-center text-xs font-medium text-[#5C0012]/50">
+                          Tanpa foto
+                        </span>
+                      )}
                     </div>
-                  ) : null}
 
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-lg font-bold">{product.name}</h3>
-                          {product.expiredAt ? (
-                            <ExpirationBadge
-                              expiredAt={product.expiredAt}
-                              today={jakartaToday}
-                            />
-                          ) : null}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="break-words text-base font-bold sm:text-lg">
+                              {product.name}
+                            </h3>
+                            {product.expiredAt &&
+                            getExpirationStatus(
+                              product.expiredAt,
+                              jakartaToday
+                            ).label === "Expired" ? (
+                              <ExpirationBadge
+                                expiredAt={product.expiredAt}
+                                today={jakartaToday}
+                              />
+                            ) : null}
+                          </div>
+                          <p className="mt-1 break-words text-sm text-[#5C0012]/65">
+                            {product.categoryName ?? "Tanpa kategori"}
+                          </p>
+                          <p className="mt-0.5 break-all text-xs text-[#5C0012]/55">
+                            SKU {product.sku ?? "—"}
+                          </p>
                         </div>
-                        <p className="mt-1 text-sm text-[#5C0012]/65">
-                          {product.categoryName ?? "Tanpa kategori"}
-                          {product.sku ? ` · SKU ${product.sku}` : ""}
-                          {product.barcode ? ` · Barcode ${product.barcode}` : ""}
-                        </p>
+                        <span className="shrink-0 rounded-full bg-[#5C0012]/5 px-3 py-1.5 text-sm font-semibold">
+                          Stok {product.stock}
+                        </span>
                       </div>
-                      <span className="rounded-full bg-[#5C0012]/5 px-3 py-1.5 text-sm font-semibold">
-                        Stok {product.stock}
-                      </span>
+
+                      <dl className="mt-3 grid grid-cols-2 gap-3 text-sm sm:max-w-md">
+                        <div className="min-w-0">
+                          <dt className="text-[#5C0012]/60">Harga beli</dt>
+                          <dd className="mt-0.5 break-words font-semibold">
+                            Rp {formatRupiah(product.costPrice)}
+                          </dd>
+                        </div>
+                        <div className="min-w-0">
+                          <dt className="text-[#5C0012]/60">Harga jual</dt>
+                          <dd className="mt-0.5 break-words font-semibold">
+                            Rp {formatRupiah(product.sellPrice)}
+                          </dd>
+                        </div>
+                      </dl>
                     </div>
-
-                    <dl className="mt-4 grid grid-cols-2 gap-3 text-sm sm:max-w-md">
-                      <div>
-                        <dt className="text-[#5C0012]/60">Harga beli</dt>
-                        <dd className="mt-0.5 font-semibold">
-                          Rp {formatRupiah(product.costPrice)}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt className="text-[#5C0012]/60">Harga jual</dt>
-                        <dd className="mt-0.5 font-semibold">
-                          Rp {formatRupiah(product.sellPrice)}
-                        </dd>
-                      </div>
-                    </dl>
-
-                    <div className="mt-5 flex flex-col gap-3 border-t border-[#5C0012]/10 pt-4 sm:flex-row sm:items-end">
-                      <label className="block flex-1 text-sm font-semibold text-[#5C0012] sm:max-w-48">
-                        Jumlah penyesuaian
-                        <input
-                          className={`${fieldClassName} mt-2`}
-                          type="number"
-                          min="1"
-                          max="2147483647"
-                          step="1"
-                          inputMode="numeric"
-                          value={stockQuantities[product.id] ?? ""}
-                          onChange={(event) => {
-                            const quantity = event.currentTarget.value;
-                            setStockQuantities((current) => ({
-                              ...current,
-                              [product.id]: quantity,
-                            }));
-                          }}
-                        />
-                      </label>
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleStockAdjustment(product.id, "increase")
-                          }
-                          disabled={pendingProductId !== null}
-                          className={buttonClassName}
-                        >
-                          Tambah stok
-                        </button>
-                        {role === "owner" ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleStockAdjustment(product.id, "decrease")
-                            }
-                            disabled={pendingProductId !== null}
-                            className="inline-flex min-h-12 items-center justify-center rounded-xl border border-[#5C0012]/20 px-4 py-3 text-sm font-semibold text-[#5C0012] hover:bg-[#5C0012]/5 disabled:cursor-not-allowed disabled:opacity-60"
-                          >
-                            Kurangi stok
-                          </button>
-                        ) : null}
-                        {role === "owner" ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setEditingProductId((id) =>
-                                  id === product.id ? null : product.id
-                                )
-                              }
-                              className="inline-flex min-h-12 items-center justify-center rounded-xl border border-[#5C0012]/20 px-4 py-3 text-sm font-semibold text-[#5C0012] hover:bg-[#5C0012]/5"
-                            >
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeactivateProduct(product)}
-                              disabled={pendingProductId !== null}
-                              className="inline-flex min-h-12 items-center justify-center rounded-xl border border-red-200 px-4 py-3 text-sm font-semibold text-red-800 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60"
-                            >
-                              Nonaktifkan
-                            </button>
-                          </>
-                        ) : null}
-                      </div>
-                    </div>
-
-                    {editingProductId === product.id && role === "owner" ? (
-                      <div className="mt-5 rounded-2xl border border-[#5C0012]/10 bg-[#F5F2ED]/60 p-4 sm:p-5">
-                        <h4 className="mb-4 font-bold">Edit data produk</h4>
-                        <ProductForm
-                          key={`edit-${product.id}`}
-                          mode="edit"
-                          product={product}
-                          categories={categories}
-                          onCancel={() => setEditingProductId(null)}
-                          onComplete={(message) =>
-                            handleProductSaved(message, "edit")
-                          }
-                        />
-                      </div>
-                    ) : null}
                   </div>
-                </div>
+                </button>
               </li>
             ))}
           </ul>
         )}
       </section>
+
+      {activeProduct ? (
+        <div className="fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-4">
+          <button
+            type="button"
+            aria-label="Tutup detail produk"
+            onClick={closeProductDetails}
+            className="absolute inset-0 bg-[#220008]/45 backdrop-blur-sm"
+          />
+          <div
+            ref={productDetailsRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="product-details-heading"
+            tabIndex={-1}
+            className="relative z-10 max-h-[92dvh] w-full overflow-y-auto overscroll-contain rounded-t-3xl bg-[#F5F2ED] p-5 shadow-2xl focus:outline-none sm:max-w-2xl sm:rounded-3xl sm:p-7"
+          >
+            <div className="flex items-start gap-4">
+              <div
+                className="relative h-24 w-24 shrink-0 overflow-hidden rounded-2xl bg-white sm:h-32 sm:w-32"
+                style={{
+                  viewTransitionName: `product-image-${activeProduct.id}`,
+                }}
+              >
+                {activeProduct.imageUrl ? (
+                  <Image
+                    src={activeProduct.imageUrl}
+                    alt=""
+                    fill
+                    sizes="(min-width: 640px) 128px, 96px"
+                    className="object-cover"
+                  />
+                ) : (
+                  <span className="grid h-full place-items-center px-2 text-center text-sm font-medium text-[#5C0012]/50">
+                    Tanpa foto
+                  </span>
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold uppercase tracking-wide text-[#5C0012]/60">
+                  Detail produk
+                </p>
+                <div className="mt-1 flex flex-wrap items-center gap-2">
+                  <h2
+                    id="product-details-heading"
+                    className="break-words text-xl font-bold sm:text-2xl"
+                  >
+                    {activeProduct.name}
+                  </h2>
+                  {activeProduct.expiredAt &&
+                  getExpirationStatus(
+                    activeProduct.expiredAt,
+                    jakartaToday
+                  ).label === "Expired" ? (
+                    <ExpirationBadge
+                      expiredAt={activeProduct.expiredAt}
+                      today={jakartaToday}
+                    />
+                  ) : null}
+                </div>
+                <p className="mt-1 break-words text-sm text-[#5C0012]/65">
+                  {activeProduct.categoryName ?? "Tanpa kategori"}
+                </p>
+                <p className="mt-0.5 break-all text-xs text-[#5C0012]/55">
+                  SKU {activeProduct.sku ?? "—"}
+                  {activeProduct.barcode
+                    ? ` · Barcode ${activeProduct.barcode}`
+                    : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Tutup detail produk"
+                onClick={closeProductDetails}
+                className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded-xl border border-[#5C0012]/15 bg-white text-xl text-[#5C0012]"
+              >
+                ×
+              </button>
+            </div>
+
+            <FeedbackMessage feedback={feedback} />
+
+            <dl className="mt-5 grid grid-cols-2 gap-3 rounded-2xl border border-[#5C0012]/10 bg-white p-4 text-sm">
+              <div>
+                <dt className="text-[#5C0012]/60">Harga beli</dt>
+                <dd className="mt-0.5 font-semibold">
+                  Rp {formatRupiah(activeProduct.costPrice)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[#5C0012]/60">Harga jual</dt>
+                <dd className="mt-0.5 font-semibold">
+                  Rp {formatRupiah(activeProduct.sellPrice)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[#5C0012]/60">Stok saat ini</dt>
+                <dd className="mt-0.5 font-semibold">
+                  Stok {activeProduct.stock}
+                </dd>
+              </div>
+            </dl>
+
+            <form
+              className="mt-5 rounded-2xl border border-[#5C0012]/10 bg-white p-4 sm:p-5"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void handleStockAdjustment(
+                  activeProduct.id,
+                  stockAdjustmentDirection
+                );
+              }}
+            >
+              <h3 className="font-bold">Penyesuaian stok</h3>
+              <label
+                className="mt-3 block text-sm font-semibold text-[#5C0012]"
+                htmlFor={`stock-adjustment-${activeProduct.id}`}
+              >
+                Jumlah penyesuaian
+                <input
+                  id={`stock-adjustment-${activeProduct.id}`}
+                  className={fieldClassName}
+                  type="number"
+                  min="1"
+                  max="2147483647"
+                  step="1"
+                  inputMode="numeric"
+                  value={stockQuantities[activeProduct.id] ?? ""}
+                  onChange={(event) => {
+                    const quantity = event.currentTarget.value;
+                    setStockQuantities((current) => ({
+                      ...current,
+                      [activeProduct.id]: quantity,
+                    }));
+                  }}
+                />
+              </label>
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  aria-pressed={stockAdjustmentDirection === "increase"}
+                  onClick={() => setStockAdjustmentDirection("increase")}
+                  disabled={pendingProductId !== null}
+                  className={
+                    stockAdjustmentDirection === "increase"
+                      ? buttonClassName
+                      : "inline-flex min-h-12 items-center justify-center rounded-xl border border-[#5C0012]/20 px-4 py-3 text-sm font-semibold text-[#5C0012] hover:bg-[#5C0012]/5 disabled:cursor-not-allowed disabled:opacity-60"
+                  }
+                >
+                  Tambah stok
+                </button>
+                {role === "owner" ? (
+                  <button
+                    type="button"
+                    aria-pressed={stockAdjustmentDirection === "decrease"}
+                    onClick={() => setStockAdjustmentDirection("decrease")}
+                    disabled={pendingProductId !== null}
+                    className={
+                      stockAdjustmentDirection === "decrease"
+                        ? buttonClassName
+                        : "inline-flex min-h-12 items-center justify-center rounded-xl border border-[#5C0012]/20 px-4 py-3 text-sm font-semibold text-[#5C0012] hover:bg-[#5C0012]/5 disabled:cursor-not-allowed disabled:opacity-60"
+                    }
+                  >
+                    Kurangi stok
+                  </button>
+                ) : null}
+              </div>
+              <button
+                className={`${buttonClassName} mt-3 w-full`}
+                type="submit"
+                disabled={pendingProductId !== null}
+              >
+                {pendingProductId === activeProduct.id
+                  ? "Menyimpan..."
+                  : "Simpan penyesuaian"}
+              </button>
+            </form>
+
+            {role === "owner" ? (
+              <div className="mt-5 flex flex-col gap-3 sm:flex-row">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditingProductId((id) =>
+                      id === activeProduct.id ? null : activeProduct.id
+                    )
+                  }
+                  className="inline-flex min-h-12 items-center justify-center rounded-xl border border-[#5C0012]/20 px-4 py-3 text-sm font-semibold text-[#5C0012] hover:bg-[#5C0012]/5"
+                >
+                  {editingProductId === activeProduct.id
+                    ? "Tutup edit"
+                    : "Edit"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDeactivateProduct(activeProduct)}
+                  disabled={pendingProductId !== null}
+                  className="inline-flex min-h-12 items-center justify-center rounded-xl border border-red-200 px-4 py-3 text-sm font-semibold text-red-800 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  Nonaktifkan
+                </button>
+              </div>
+            ) : null}
+
+            {editingProductId === activeProduct.id && role === "owner" ? (
+              <div className="mt-5 rounded-2xl border border-[#5C0012]/10 bg-white/70 p-4 sm:p-5">
+                <h3 className="mb-4 font-bold">Edit data produk</h3>
+                <ProductForm
+                  key={`edit-${activeProduct.id}`}
+                  mode="edit"
+                  product={activeProduct}
+                  categories={categories}
+                  onCancel={() => setEditingProductId(null)}
+                  onComplete={(message) =>
+                    handleProductSaved(message, "edit")
+                  }
+                />
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
