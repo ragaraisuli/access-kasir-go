@@ -3,7 +3,7 @@
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { ChangeEvent, FormEvent } from "react";
 import { flushSync } from "react-dom";
 import {
   adjustProductStock,
@@ -23,12 +23,26 @@ import type {
   ProductCategoryItem,
   ProductListItem,
 } from "@/lib/product-types";
+import {
+  MAX_PRODUCT_CSV_BYTES,
+  parseProductCsv,
+  PRODUCT_CSV_TEMPLATE,
+  productCsvImportSummarySchema,
+} from "@/lib/product-csv";
+import type {
+  ProductCsvPreview,
+  ProductCsvRowError,
+  ProductCsvImportSummary,
+} from "@/lib/product-csv";
 
 const fieldClassName =
   "mt-2 min-h-12 w-full rounded-xl border border-[#5C0012]/20 bg-white px-4 py-3 text-base text-[#5C0012] outline-none focus:border-[#5C0012] focus:ring-2 focus:ring-[#5C0012]/15";
 
 const buttonClassName =
   "inline-flex min-h-12 items-center justify-center rounded-xl bg-[#5C0012] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#720018] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5C0012] disabled:cursor-not-allowed disabled:opacity-60";
+
+const compactButtonClassName =
+  "inline-flex min-h-11 items-center justify-center rounded-xl border border-[#5C0012]/20 bg-white px-3 py-2 text-xs font-semibold text-[#5C0012] transition-colors hover:bg-[#5C0012]/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5C0012] disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm";
 
 type ProductManagerProps = {
   categories: ProductCategoryItem[];
@@ -67,6 +81,30 @@ function FeedbackMessage({ feedback }: { feedback: Feedback | null }) {
 
 function formatRupiah(amount: number) {
   return new Intl.NumberFormat("id-ID").format(amount);
+}
+
+function getApiErrorMessage(payload: unknown, fallback: string) {
+  if (
+    typeof payload === "object" &&
+    payload !== null &&
+    "error" in payload &&
+    typeof payload.error === "string"
+  ) {
+    return payload.error;
+  }
+  return fallback;
+}
+
+function downloadFile(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = fileName;
+  anchor.hidden = true;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
 function getJakartaToday() {
@@ -477,6 +515,7 @@ export function ProductManager({
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>("");
   const [isCategoryOpen, setIsCategoryOpen] = useState(false);
   const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [isImportOpen, setIsImportOpen] = useState(false);
   const [createFormKey, setCreateFormKey] = useState(0);
   const [editingProductId, setEditingProductId] = useState<number | null>(null);
   const [stockQuantities, setStockQuantities] = useState<
@@ -489,8 +528,18 @@ export function ProductManager({
   const [pendingProductId, setPendingProductId] = useState<number | null>(null);
   const [activeProductSnapshot, setActiveProductSnapshot] =
     useState<ProductListItem | null>(null);
+  const [csvPreview, setCsvPreview] = useState<ProductCsvPreview | null>(null);
+  const [csvImportSummary, setCsvImportSummary] =
+    useState<ProductCsvImportSummary | null>(null);
+  const [csvErrorMessage, setCsvErrorMessage] = useState<string | null>(null);
+  const [csvFileName, setCsvFileName] = useState("");
+  const [csvParsing, setCsvParsing] = useState(false);
+  const [csvImporting, setCsvImporting] = useState(false);
+  const [csvExporting, setCsvExporting] = useState(false);
   const productDetailsRef = useRef<HTMLDivElement>(null);
   const productDetailsTriggerRef = useRef<HTMLButtonElement>(null);
+  const importDialogRef = useRef<HTMLDivElement>(null);
+  const importTriggerRef = useRef<HTMLButtonElement>(null);
 
   const selectedCategory =
     categories.find((category) => String(category.id) === selectedCategoryId) ??
@@ -500,6 +549,10 @@ export function ProductManager({
       activeProductSnapshot
     : null;
   const activeProductId = activeProductSnapshot?.id;
+  const csvErrors: ProductCsvRowError[] = [
+    ...(csvPreview?.errors ?? []),
+    ...(csvImportSummary?.errors ?? []),
+  ];
 
   const transitionProductDetails = useCallback((
     product: ProductListItem | null,
@@ -542,7 +595,8 @@ export function ProductManager({
   }, [transitionProductDetails]);
 
   useEffect(() => {
-    if (activeProductId === undefined) {
+    const isProductDetailsOpen = activeProductId !== undefined;
+    if (!isProductDetailsOpen && !isImportOpen) {
       return;
     }
 
@@ -560,13 +614,19 @@ export function ProductManager({
       }px`;
     }
 
-    const panel = productDetailsRef.current;
+    const panel = isProductDetailsOpen
+      ? productDetailsRef.current
+      : importDialogRef.current;
     panel?.focus();
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         event.preventDefault();
-        closeProductDetails();
+        if (isProductDetailsOpen) {
+          closeProductDetails();
+        } else {
+          setIsImportOpen(false);
+        }
         return;
       }
 
@@ -606,11 +666,14 @@ export function ProductManager({
       document.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = previousOverflow;
       document.body.style.paddingRight = previousPaddingRight;
-      if (productDetailsTriggerRef.current?.isConnected) {
-        productDetailsTriggerRef.current.focus();
+      const trigger = isProductDetailsOpen
+        ? productDetailsTriggerRef.current
+        : importTriggerRef.current;
+      if (trigger?.isConnected) {
+        trigger.focus();
       }
     };
-  }, [activeProductId, closeProductDetails]);
+  }, [activeProductId, closeProductDetails, isImportOpen]);
 
   async function handleSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -627,6 +690,146 @@ export function ProductManager({
     } finally {
       setSearchPending(false);
     }
+  }
+
+  async function handleExportProducts() {
+    setCsvExporting(true);
+    setFeedback(null);
+
+    try {
+      const params = new URLSearchParams();
+      if (query.trim()) {
+        params.set("search", query.trim());
+      }
+      const response = await fetch(`/api/products/csv?${params.toString()}`, {
+        cache: "no-store",
+      });
+      if (!response.ok) {
+        const payload: unknown = await response.json().catch(() => null);
+        throw new Error(
+          getApiErrorMessage(payload, "CSV produk belum berhasil diekspor.")
+        );
+      }
+
+      downloadFile(await response.blob(), "products.csv");
+      setFeedback({
+        kind: "success",
+        message: "CSV produk berhasil diekspor.",
+      });
+    } catch (error) {
+      setFeedback({
+        kind: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : "CSV produk belum berhasil diekspor.",
+      });
+    } finally {
+      setCsvExporting(false);
+    }
+  }
+
+  function openCsvImport(trigger: HTMLButtonElement) {
+    importTriggerRef.current = trigger;
+    setCsvPreview(null);
+    setCsvImportSummary(null);
+    setCsvErrorMessage(null);
+    setCsvFileName("");
+    setIsImportOpen(true);
+  }
+
+  async function handleCsvFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) {
+      return;
+    }
+
+    setCsvFileName(file.name);
+    setCsvPreview(null);
+    setCsvImportSummary(null);
+    setCsvErrorMessage(null);
+    if (file.size > MAX_PRODUCT_CSV_BYTES) {
+      setCsvPreview({
+        rows: [],
+        errors: [
+          {
+            row: 1,
+            message: "Ukuran file maksimal 1 MB.",
+          },
+        ],
+        rowCount: 0,
+        canImport: false,
+      });
+      return;
+    }
+
+    setCsvParsing(true);
+    try {
+      const csvText = new TextDecoder("utf-8", { fatal: true }).decode(
+        await file.arrayBuffer()
+      );
+      setCsvPreview(parseProductCsv(csvText));
+    } catch {
+      setCsvPreview({
+        rows: [],
+        errors: [
+          {
+            row: 1,
+            message: "File CSV tidak dapat dibaca sebagai UTF-8.",
+          },
+        ],
+        rowCount: 0,
+        canImport: false,
+      });
+    } finally {
+      setCsvParsing(false);
+    }
+  }
+
+  async function handleConfirmCsvImport() {
+    if (!csvPreview?.canImport || csvImporting) {
+      return;
+    }
+
+    setCsvImporting(true);
+    setCsvErrorMessage(null);
+    try {
+      const response = await fetch("/api/products/csv", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rows: csvPreview.rows }),
+      });
+      const payload: unknown = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(
+          getApiErrorMessage(payload, "Import CSV belum berhasil.")
+        );
+      }
+
+      const summary = productCsvImportSummarySchema.safeParse(payload);
+      if (!summary.success) {
+        throw new Error("Respons import CSV tidak valid.");
+      }
+
+      setCsvImportSummary(summary.data);
+      setSearchResults(null);
+      router.refresh();
+    } catch (error) {
+      setCsvErrorMessage(
+        error instanceof Error ? error.message : "Import CSV belum berhasil."
+      );
+    } finally {
+      setCsvImporting(false);
+    }
+  }
+
+  function handleDownloadCsvTemplate() {
+    downloadFile(
+      new Blob([PRODUCT_CSV_TEMPLATE], { type: "text/csv;charset=utf-8" }),
+      "products-template.csv"
+    );
   }
 
   async function handleCreateCategory(event: FormEvent<HTMLFormElement>) {
@@ -799,7 +1002,9 @@ export function ProductManager({
         </p>
       </header>
 
-      {activeProduct ? null : <FeedbackMessage feedback={feedback} />}
+      {activeProduct || isImportOpen ? null : (
+        <FeedbackMessage feedback={feedback} />
+      )}
 
       <section className="rounded-3xl border border-[#5C0012]/10 bg-white p-5 shadow-sm sm:p-7">
         <h2 className="text-lg font-bold">Cari produk</h2>
@@ -931,20 +1136,43 @@ export function ProductManager({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold">Tambah produk baru</h2>
-            <p className="mt-1 text-xs text-[#5C0012]/65"></p>
+            <p className="mt-1 text-xs text-[#5C0012]/65">
+              Tambah, impor, atau ekspor produk dari sini.
+            </p>
           </div>
-          <button
-            type="button"
-            aria-expanded={isCreateOpen}
-            onClick={() => setIsCreateOpen((open) => !open)}
-            className={
-              isCreateOpen
-                ? "inline-flex min-h-12 items-center justify-center rounded-xl border border-[#5C0012]/20 bg-white px-4 py-3 text-sm font-semibold text-[#5C0012] hover:bg-[#5C0012]/5"
-                : buttonClassName
-            }
-          >
-            {isCreateOpen ? "Tutup form" : "Tambah produk baru"}
-          </button>
+          <div className="flex w-full flex-wrap gap-2 sm:w-auto sm:justify-end">
+            {role === "owner" ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handleExportProducts}
+                  disabled={csvExporting}
+                  className={compactButtonClassName}
+                >
+                  {csvExporting ? "Mengekspor..." : "Export CSV"}
+                </button>
+                <button
+                  type="button"
+                  onClick={(event) => openCsvImport(event.currentTarget)}
+                  className={compactButtonClassName}
+                >
+                  Import CSV
+                </button>
+              </>
+            ) : null}
+            <button
+              type="button"
+              aria-expanded={isCreateOpen}
+              onClick={() => setIsCreateOpen((open) => !open)}
+              className={
+                isCreateOpen
+                  ? "inline-flex min-h-12 items-center justify-center rounded-xl border border-[#5C0012]/20 bg-white px-4 py-3 text-sm font-semibold text-[#5C0012] hover:bg-[#5C0012]/5"
+                  : buttonClassName
+              }
+            >
+              {isCreateOpen ? "Tutup form" : "Tambah produk baru"}
+            </button>
+          </div>
         </div>
 
         {isCreateOpen ? (
@@ -959,6 +1187,159 @@ export function ProductManager({
           </div>
         ) : null}
       </section>
+
+      {isImportOpen ? (
+        <div className="fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-4">
+          <button
+            type="button"
+            aria-label="Tutup import CSV"
+            onClick={() => setIsImportOpen(false)}
+            className="absolute inset-0 bg-[#220008]/45 backdrop-blur-sm"
+          />
+          <div
+            ref={importDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="product-import-heading"
+            tabIndex={-1}
+            className="relative z-10 max-h-[92dvh] w-full overflow-y-auto overscroll-contain rounded-t-3xl bg-[#F5F2ED] p-5 shadow-2xl focus:outline-none sm:max-w-2xl sm:rounded-3xl sm:p-7"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold uppercase tracking-wide text-[#5C0012]/60">
+                  Kelola produk
+                </p>
+                <h2
+                  id="product-import-heading"
+                  className="mt-1 text-xl font-bold"
+                >
+                  Import produk CSV
+                </h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Tutup import CSV"
+                onClick={() => setIsImportOpen(false)}
+                className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded-xl border border-[#5C0012]/15 bg-white text-xl text-[#5C0012]"
+              >
+                ×
+              </button>
+            </div>
+
+            <p className="mt-3 text-sm leading-6 text-[#5C0012]/70">
+              Pilih CSV UTF-8. Data akan divalidasi dan ditampilkan terlebih
+              dahulu sebelum disimpan. Maksimal 1 MB dan 1.000 baris per file.
+            </p>
+
+            <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
+              <label className="block min-w-0 flex-1 text-sm font-semibold text-[#5C0012]">
+                File CSV
+                <input
+                  className={fieldClassName}
+                  type="file"
+                  accept=".csv,text/csv"
+                  onChange={handleCsvFileChange}
+                  disabled={csvParsing || csvImporting}
+                />
+              </label>
+              <button
+                type="button"
+                onClick={handleDownloadCsvTemplate}
+                className={compactButtonClassName}
+              >
+                Download template
+              </button>
+            </div>
+
+            {csvFileName ? (
+              <p className="mt-3 break-all text-sm text-[#5C0012]/70">
+                File: {csvFileName}
+              </p>
+            ) : null}
+
+            {csvParsing ? (
+              <p role="status" className="mt-4 text-sm text-[#5C0012]/70">
+                Membaca dan memvalidasi CSV...
+              </p>
+            ) : null}
+
+            {csvPreview ? (
+              <div className="mt-4 rounded-2xl border border-[#5C0012]/10 bg-white p-4">
+                <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
+                  <p className="font-semibold">
+                    {csvPreview.rows.length} baris valid
+                  </p>
+                  <p className="text-[#5C0012]/65">
+                    {csvPreview.rowCount} baris data
+                  </p>
+                  <p className="text-[#5C0012]/65">
+                    {csvErrors.length} error
+                  </p>
+                </div>
+
+                {csvErrors.length > 0 ? (
+                  <div className="mt-3 max-h-48 overflow-y-auto overscroll-contain rounded-xl bg-red-50 p-3">
+                    <ul className="space-y-2 text-sm text-red-800">
+                      {csvErrors.map((error, index) => (
+                        <li key={`${error.row}-${index}`}>
+                          Baris {error.row}: {error.message}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : (
+                  <p className="mt-3 text-sm text-emerald-800">
+                    Semua baris siap diimpor.
+                  </p>
+                )}
+
+                {csvImportSummary ? (
+                  <p
+                    role="status"
+                    className="mt-3 rounded-xl bg-[#5C0012]/5 px-3 py-2 text-sm text-[#5C0012]"
+                  >
+                    Import selesai: {csvImportSummary.inserted} ditambahkan,{" "}
+                    {csvImportSummary.updated} diperbarui,{" "}
+                    {csvImportSummary.createdCategories} kategori dibuat.
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+
+            {csvErrorMessage ? (
+              <p
+                role="alert"
+                className="mt-4 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800"
+              >
+                {csvErrorMessage}
+              </p>
+            ) : null}
+
+            <div className="mt-5 flex flex-col-reverse gap-3 border-t border-[#5C0012]/10 pt-5 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                onClick={() => setIsImportOpen(false)}
+                className={compactButtonClassName}
+              >
+                Tutup
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmCsvImport}
+                disabled={
+                  !csvPreview?.canImport ||
+                  csvParsing ||
+                  csvImporting ||
+                  csvImportSummary !== null
+                }
+                className={buttonClassName}
+              >
+                {csvImporting ? "Mengimpor..." : "Konfirmasi Import"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       <section>
         <div className="mb-4 flex items-end justify-between gap-3">
